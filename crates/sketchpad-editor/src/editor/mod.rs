@@ -268,12 +268,6 @@ struct LinkButtonDraft {
     target_button_ordinal: Option<usize>,
     url: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CustomTransform {
-    name: String,
-    seed: usize,
-    output: usize,
-}
 #[derive(Clone)]
 struct PresentationTrack {
     id: usize,
@@ -346,7 +340,6 @@ struct Editor {
     custom_tool_inputs: Vec<usize>,
     custom_tool_path_start: Option<custom_tools::PathStart>,
     tool_folder: Option<custom_tools::ToolFolder>,
-    custom_transforms: Vec<CustomTransform>,
     define_custom_transform_dialog: Option<(usize, usize)>,
     custom_transform_name_draft: String,
     edit_custom_transforms_dialog: bool,
@@ -428,7 +421,6 @@ impl Editor {
     }
 
     fn new(doc: Document) -> Self {
-        let custom_transforms = custom_transforms::native_custom_transforms(&doc);
         let mut e = Self {
             language: i18n::Language::English,
             show_inspector: false,
@@ -490,7 +482,6 @@ impl Editor {
             custom_tool_inputs: Vec::new(),
             custom_tool_path_start: None,
             tool_folder: None,
-            custom_transforms,
             define_custom_transform_dialog: None,
             custom_transform_name_draft: String::new(),
             edit_custom_transforms_dialog: false,

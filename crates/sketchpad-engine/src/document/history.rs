@@ -96,6 +96,7 @@ impl Document {
             frame_styles: self.frame_styles.clone(),
             run_font_families: self.run_font_families.clone(),
             last_moved_object: self.last_moved_object,
+            custom_transform_definitions: self.custom_transform_definitions.clone(),
             page_count: self.page_count,
             active_page: self.active_page,
             safe_structure: self.safe_structure,
@@ -118,6 +119,7 @@ impl Document {
         self.frame_styles = snapshot.frame_styles;
         self.run_font_families = snapshot.run_font_families;
         self.last_moved_object = snapshot.last_moved_object;
+        self.custom_transform_definitions = snapshot.custom_transform_definitions;
         self.page_count = snapshot.page_count;
         self.active_page = snapshot.active_page;
         self.safe_structure = snapshot.safe_structure;

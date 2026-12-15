@@ -1132,9 +1132,10 @@ impl Editor {
                         self.begin_define_custom_transform();
                         ui.close();
                     }
+                    let custom_transforms = self.doc.custom_transform_definitions().to_vec();
                     if ui
                         .add_enabled(
-                            !self.custom_transforms.is_empty(),
+                            !custom_transforms.is_empty(),
                             egui::Button::new(tr("Edit Custom Transforms…")),
                         )
                         .clicked()
@@ -1143,18 +1144,17 @@ impl Editor {
                         self.edit_custom_transforms_dialog = true;
                         ui.close();
                     }
-                    if !self.custom_transforms.is_empty() {
+                    if !custom_transforms.is_empty() {
                         ui.separator();
                     }
-                    for (index, definition) in self.custom_transforms.clone().into_iter().enumerate()
-                    {
+                    for (index, definition) in custom_transforms.into_iter().enumerate() {
                         let enabled = self.selection_order.len() == 1
                             && self
                                 .doc
-                                .custom_transform_carried(definition.seed, definition.output)
+                                .custom_transform_carried(definition.seed(), definition.output())
                                 .is_ok();
                         if ui
-                            .add_enabled(enabled, egui::Button::new(definition.name))
+                            .add_enabled(enabled, egui::Button::new(definition.name()))
                             .clicked()
                         {
                             self.apply_custom_transform(index);

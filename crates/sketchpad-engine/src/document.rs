@@ -862,6 +862,7 @@ pub struct DocumentSnapshot {
     frame_styles: BTreeMap<usize, (GridForm, bool)>,
     run_font_families: Vec<String>,
     last_moved_object: Option<usize>,
+    custom_transform_definitions: Vec<CustomTransformDefinition>,
     page_count: usize,
     active_page: usize,
     safe_structure: bool,

@@ -555,6 +555,7 @@ impl Document {
                     self.patch_action_groups(self.compact_deleted(out)?)?,
                 )?)?)?,
             )?)?;
+            let out = self.patch_custom_transform_definitions(out)?;
             return self.patch_last_moved_marker(out);
         }
         let preamble = document_records(&rs)
@@ -670,6 +671,7 @@ impl Document {
                 self.patch_text_and_labels(self.patch_action_groups(self.compact_deleted(out)?)?)?,
             )?)?)?,
         )?)?;
+        let out = self.patch_custom_transform_definitions(out)?;
         self.patch_last_moved_marker(out)
     }
 

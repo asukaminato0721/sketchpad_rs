@@ -1,17 +1,5 @@
+use super::Editor;
 use super::i18n::tr;
-use super::{CustomTransform, Editor};
-use sketchpad_engine::document::Document;
-
-pub(super) fn native_custom_transforms(doc: &Document) -> Vec<CustomTransform> {
-    doc.custom_transform_definitions()
-        .iter()
-        .map(|definition| CustomTransform {
-            name: definition.name().to_owned(),
-            seed: definition.seed(),
-            output: definition.output(),
-        })
-        .collect()
-}
 
 impl Editor {
     pub(super) fn can_define_custom_transform(&self) -> bool {
@@ -31,12 +19,14 @@ impl Editor {
             return;
         }
         self.define_custom_transform_dialog = Some((*seed, *output));
-        self.custom_transform_name_draft =
-            format!("Custom Transform {}", self.custom_transforms.len() + 1);
+        self.custom_transform_name_draft = format!(
+            "Custom Transform {}",
+            self.doc.custom_transform_definitions().len() + 1
+        );
     }
 
     pub(super) fn apply_custom_transform(&mut self, index: usize) {
-        let Some(definition) = self.custom_transforms.get(index).cloned() else {
+        let Some(definition) = self.doc.custom_transform_definitions().get(index).cloned() else {
             self.status = "Custom transform is unavailable".into();
             return;
         };
@@ -57,21 +47,23 @@ impl Editor {
         }
         let carried = match self
             .doc
-            .custom_transform_carried(definition.seed, definition.output)
+            .custom_transform_carried(definition.seed(), definition.output())
         {
             Ok(carried) => carried,
             Err(error) => {
-                self.status = format!("{} is unavailable: {error}", definition.name);
+                self.status = format!("{} is unavailable: {error}", definition.name());
                 return;
             }
         };
-        match self
-            .doc
-            .add_mapped_element(definition.output, definition.seed, replacement, &carried)
-        {
+        match self.doc.add_mapped_element(
+            definition.output(),
+            definition.seed(),
+            replacement,
+            &carried,
+        ) {
             Ok(id) => {
                 self.select_only(id);
-                self.status = format!("Applied {} to point {replacement}", definition.name);
+                self.status = format!("Applied {} to point {replacement}", definition.name());
             }
             Err(error) => self.status = error,
         }
@@ -99,14 +91,9 @@ impl Editor {
                 });
             });
             if create {
-                match self.doc.custom_transform_carried(seed, output) {
+                let name = self.custom_transform_name_draft.trim().to_owned();
+                match self.doc.define_custom_transform(&name, seed, output) {
                     Ok(_) => {
-                        let name = self.custom_transform_name_draft.trim().to_owned();
-                        self.custom_transforms.push(CustomTransform {
-                            name: name.clone(),
-                            seed,
-                            output,
-                        });
                         self.define_custom_transform_dialog = None;
                         self.status = format!("Defined {name}");
                     }
@@ -123,7 +110,8 @@ impl Editor {
             let mut move_down = false;
             let mut remove = false;
             let mut rename = None;
-            let count = self.custom_transforms.len();
+            let definitions = self.doc.custom_transform_definitions().to_vec();
+            let count = definitions.len();
             self.custom_transform_edit_selected = self
                 .custom_transform_edit_selected
                 .min(count.saturating_sub(1));
@@ -133,28 +121,29 @@ impl Editor {
                 if count == 0 {
                     ui.label(tr("No custom transforms are defined."));
                 } else {
-                    for (index, definition) in self.custom_transforms.iter().enumerate() {
+                    for (index, definition) in definitions.iter().enumerate() {
                         let valid = self
                             .doc
-                            .custom_transform_carried(definition.seed, definition.output)
+                            .custom_transform_carried(definition.seed(), definition.output())
                             .is_ok();
                         let label = if valid {
-                            definition.name.clone()
+                            definition.name().to_owned()
                         } else {
-                            format!("{} (unavailable)", definition.name)
+                            format!("{} (unavailable)", definition.name())
                         };
                         if ui.selectable_label(index == selected, label).clicked() {
                             self.custom_transform_edit_selected = index;
                         }
                     }
                     let selected = self.custom_transform_edit_selected;
-                    let definition = &self.custom_transforms[selected];
+                    let definition = &definitions[selected];
                     ui.separator();
                     ui.label(tr(format!(
                         "Point {} maps to point {}",
-                        definition.seed, definition.output
+                        definition.seed(),
+                        definition.output()
                     )));
-                    let mut name = definition.name.clone();
+                    let mut name = definition.name().to_owned();
                     if ui.text_edit_singleline(&mut name).changed() && !name.trim().is_empty() {
                         rename = Some(name);
                     }
@@ -171,20 +160,31 @@ impl Editor {
                 close = ui.button(tr("Close")).clicked();
             });
             let selected = self.custom_transform_edit_selected;
-            if let Some(name) = rename {
-                self.custom_transforms[selected].name = name.trim().to_owned();
+            if let Some(name) = rename
+                && let Err(error) = self.doc.rename_custom_transform(selected, &name)
+            {
+                self.status = error;
             }
             if move_up {
-                self.custom_transforms.swap(selected, selected - 1);
-                self.custom_transform_edit_selected -= 1;
+                match self.doc.swap_custom_transforms(selected, selected - 1) {
+                    Ok(()) => self.custom_transform_edit_selected -= 1,
+                    Err(error) => self.status = error,
+                }
             } else if move_down {
-                self.custom_transforms.swap(selected, selected + 1);
-                self.custom_transform_edit_selected += 1;
+                match self.doc.swap_custom_transforms(selected, selected + 1) {
+                    Ok(()) => self.custom_transform_edit_selected += 1,
+                    Err(error) => self.status = error,
+                }
             } else if remove {
-                let removed = self.custom_transforms.remove(selected);
-                self.custom_transform_edit_selected =
-                    selected.min(self.custom_transforms.len().saturating_sub(1));
-                self.status = format!("Removed {}", removed.name);
+                match self.doc.remove_custom_transform(selected) {
+                    Ok(removed) => {
+                        let remaining = self.doc.custom_transform_definitions().len();
+                        self.custom_transform_edit_selected =
+                            selected.min(remaining.saturating_sub(1));
+                        self.status = format!("Removed {}", removed.name());
+                    }
+                    Err(error) => self.status = error,
+                }
             }
             if close {
                 self.edit_custom_transforms_dialog = false;
