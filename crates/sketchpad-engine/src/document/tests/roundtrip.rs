@@ -73,64 +73,58 @@ fn fixtures_preserve_bytes() {
         assert_eq!(d.encode().unwrap(), b);
     }
 
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/fixtures/gsp/两个三角形标记全等.gsp"
-    );
-    let bytes = fs::read(path).unwrap();
-    let document = Document::from_bytes(&bytes, None).unwrap();
-    assert!(matches!(
-        document.objects[16].kind,
-        Kind::SegmentMarker {
-            host: 9,
-            count: 1,
-            ..
-        }
-    ));
-    assert!(matches!(
-        document.objects[20].kind,
-        Kind::SegmentMarker {
-            host: 12,
-            count: 3,
-            ..
-        }
-    ));
-    assert_eq!(document.segment_marker_strokes(17).unwrap().len(), 1);
-    assert_eq!(document.segment_marker_strokes(21).unwrap().len(), 3);
-    assert_eq!(document.encode().unwrap(), bytes);
+    if let Some(bytes) = optional_external_corpus("tests/fixtures/gsp/两个三角形标记全等.gsp")
+    {
+        let document = Document::from_bytes(&bytes, None).unwrap();
+        assert!(matches!(
+            document.objects[16].kind,
+            Kind::SegmentMarker {
+                host: 9,
+                count: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            document.objects[20].kind,
+            Kind::SegmentMarker {
+                host: 12,
+                count: 3,
+                ..
+            }
+        ));
+        assert_eq!(document.segment_marker_strokes(17).unwrap().len(), 1);
+        assert_eq!(document.segment_marker_strokes(21).unwrap().len(), 3);
+        assert_eq!(document.encode().unwrap(), bytes);
+    }
 
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/唐家军作品/课程3笔记.gsp"
-    );
-    let bytes = fs::read(path).unwrap();
-    let document = Document::from_bytes(&bytes, None).unwrap();
-    assert!(matches!(
-        document.objects[299].kind,
-        Kind::SegmentArrow {
-            host: 298,
-            forward: true,
-            ..
-        }
-    ));
-    assert_eq!(document.segment_marker_strokes(300).unwrap().len(), 2);
-    assert_eq!(document.encode().unwrap(), bytes);
+    if let Some(bytes) = optional_external_corpus("tests/Samples/个人专栏/唐家军作品/课程3笔记.gsp")
+    {
+        let document = Document::from_bytes(&bytes, None).unwrap();
+        assert!(matches!(
+            document.objects[299].kind,
+            Kind::SegmentArrow {
+                host: 298,
+                forward: true,
+                ..
+            }
+        ));
+        assert_eq!(document.segment_marker_strokes(300).unwrap().len(), 2);
+        assert_eq!(document.encode().unwrap(), bytes);
+    }
 
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/唐家军作品/课时9笔记.gsp"
-    );
-    let bytes = fs::read(path).unwrap();
-    let document = Document::from_bytes(&bytes, None).unwrap();
-    assert!(matches!(
-        document.objects[608].kind,
-        Kind::SegmentArrow {
-            host: 599,
-            forward: false,
-            ..
-        }
-    ));
-    assert_eq!(document.encode().unwrap(), bytes);
+    if let Some(bytes) = optional_external_corpus("tests/Samples/个人专栏/唐家军作品/课时9笔记.gsp")
+    {
+        let document = Document::from_bytes(&bytes, None).unwrap();
+        assert!(matches!(
+            document.objects[608].kind,
+            Kind::SegmentArrow {
+                host: 599,
+                forward: false,
+                ..
+            }
+        ));
+        assert_eq!(document.encode().unwrap(), bytes);
+    }
 }
 #[test]
 fn new_roundtrip_and_dependencies() {
@@ -165,4 +159,41 @@ fn new_roundtrip_and_dependencies() {
         reopened.segment_marker_strokes(arrow),
         d.segment_marker_strokes(arrow)
     );
+}
+
+#[test]
+fn malformed_zero_references_and_oversized_table_rows_do_not_panic() {
+    // Crafted document with zero object references across multiple codes.
+    for code in [15u16, 41, 42, 43, 44, 46, 48, 50, 51, 62, 65, 66, 67, 72, 79, 86, 91, 94, 95, 123] {
+        let mut bytes = b"GSP4".to_vec();
+        put_record(&mut bytes, 0x03e8, &[0; 28]);
+        let mut header = [0u8; 28];
+        header[..2].copy_from_slice(&code.to_le_bytes());
+        put_record(&mut bytes, 0x07d0, &header);
+        // Reference record containing 0-IDs (2 refs: [0, 0])
+        put_record(&mut bytes, 0x07d2, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        put_record(&mut bytes, 0x07d7, &[]);
+        put_record(&mut bytes, 0x03e9, &[]);
+        let _ = Document::from_bytes(&bytes, None);
+    }
+
+    // Crafted one-column table declaring u16::MAX rows in a tiny layout.
+    let mut table_group = Vec::new();
+    put_record(&mut table_group, 0x07d0, &[0; 28]);
+    put_record(&mut table_group, 0x07d2, &[1, 0, 0, 0, 1, 0, 0, 0]);
+    let mut layout = vec![0u8; 60];
+    layout[16..18].copy_from_slice(&u16::MAX.to_le_bytes());
+    put_record(&mut table_group, 0x090d, &layout);
+    put_record(&mut table_group, 0x07d8, &[0, 0]);
+    put_record(&mut table_group, 0x07d7, &[]);
+    assert!(crate::table_records::TableGroup::parse(&table_group).is_err());
+
+    // Crafted parameter with odd-length (93-byte) 0x0907 payload + 1 alignment byte.
+    let mut param_group = Vec::new();
+    put_record(&mut param_group, 0x07d0, &[0; 28]);
+    put_record(&mut param_group, 0x0907, &[0; 93]);
+    put_record(&mut param_group, 0x07d8, &[0, 0]);
+    put_record(&mut param_group, 0x08a3, &[0; 8]);
+    put_record(&mut param_group, 0x07d7, &[]);
+    assert!(crate::table_records::ParameterGroup::parse(&param_group).is_err());
 }

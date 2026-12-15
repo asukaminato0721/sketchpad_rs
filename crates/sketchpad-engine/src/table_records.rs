@@ -159,6 +159,7 @@ struct Record {
     kind: u32,
     start: usize,
     payload: usize,
+    data_end: usize,
     end: usize,
 }
 
@@ -169,11 +170,23 @@ fn records(bytes: &[u8], start: usize) -> Result<Vec<Record>, String> {
             .map(|record| Record {
                 kind: record.kind,
                 start: record.start,
+                data_end: record.data.end,
                 end: record.end,
                 payload: record.data.start,
             })
             .collect()
     })
+}
+
+fn default_parameter_expected_payload() -> &'static [u8] {
+    static EXPECTED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    EXPECTED
+        .get_or_init(|| {
+            let template = object_group(DEFAULT_PARAMETER, 1);
+            let base = records(&template, 0).unwrap();
+            template[base[1].payload..base[1].data_end].to_vec()
+        })
+        .as_slice()
 }
 
 fn table_template() -> Vec<u8> {
@@ -462,12 +475,12 @@ impl ParameterGroup {
         let font = rs.iter().find(|r| r.kind == 0x07d8).unwrap();
         let bbox_record = rs.iter().find(|r| r.kind == 0x08a3).unwrap();
         let label_record = rs.iter().find(|r| r.kind == 0x07d5);
-        let payload_len = rs[1].end - rs[1].payload;
+        let payload_len = rs[1].data_end - rs[1].payload;
         if !(94..=156).contains(&payload_len) || !payload_len.is_multiple_of(2) {
             return Err("Unsupported parameter value length".into());
         }
         let word_count = (payload_len - 92) / 2;
-        let payload = &bytes[rs[1].payload..rs[1].end];
+        let payload = &bytes[rs[1].payload..rs[1].data_end];
         if u32::from_le_bytes(payload[36..40].try_into().unwrap()) as usize != payload_len - 32
             || u16::from_le_bytes(payload[44..46].try_into().unwrap()) as usize != word_count
         {
@@ -510,11 +523,9 @@ impl ParameterGroup {
         }
         // The native numeric prefix identifies the value representation. Colors,
         // label flags, font indices and persisted caches do not identify its math.
-        let template = object_group(DEFAULT_PARAMETER, 1);
-        let base = records(&template, 0)?;
-        let expected = &template[base[1].payload..base[1].end];
+        let expected = default_parameter_expected_payload();
         let immutable = [0..12, 16..22, 24..26, 32..36, 40..44, 46..48];
-        let header = &bytes[rs[0].payload..rs[0].end];
+        let header = &bytes[rs[0].payload..rs[0].data_end];
         let legacy_scalar_header = header == [0, 0, 0, 0, 0, 0, 11, 0, 79, 0, 1, 0, 0, 0, 0, 0xe8];
         if immutable
             .iter()
@@ -3082,6 +3093,10 @@ fn default_table_values(layout: &[u8], rows: usize) -> Option<Vec<f64>> {
         return None;
     }
     let mut rest = std::str::from_utf8(&text[..used]).ok()?;
+    // Each row encodes at least `"0<H<"` plus one digit (5 bytes).
+    if rows > used / 5 {
+        return None;
+    }
     let mut values = Vec::with_capacity(rows);
     for _ in 0..rows {
         let (value, following) = take_table_value(rest.strip_prefix("0<H<")?)?;
@@ -3099,6 +3114,10 @@ fn pair_table_values(layout: &[u8], rows: usize) -> Option<Vec<[f64; 2]>> {
         let Ok(mut rest) = std::str::from_utf8(text) else {
             continue;
         };
+        // Each pair row encodes at least `"0<H<"` + digit + `"<H<"` + digit (9 bytes).
+        if rows > text.len() / 9 {
+            continue;
+        }
         let mut values = Vec::with_capacity(rows);
         let mut valid = true;
         for _ in 0..rows {
@@ -3855,7 +3874,7 @@ impl TableGroup {
         {
             return Err("Unsupported table record sequence".into());
         }
-        if rs[1].end - rs[1].payload != 8 || rs[2].end - rs[2].payload < 28 {
+        if rs[1].data_end - rs[1].payload != 8 || rs[2].data_end - rs[2].payload < 28 {
             return Err("Unsupported table payload length".into());
         }
         let source = u32::from_le_bytes(
@@ -3870,9 +3889,12 @@ impl TableGroup {
         );
         let row_count = u16::from_le_bytes(bytes[at + 16..at + 18].try_into().unwrap()) as usize;
         let rows = row_count.checked_sub(2).ok_or("Invalid table row count")?;
+        if bytes.len() <= 10 {
+            return Err("Truncated table header".into());
+        }
         let mut normalized = bytes.to_vec();
         normalized[10] &= !1;
-        let layout = &bytes[rs[2].payload..rs[2].end];
+        let layout = &bytes[rs[2].payload..rs[2].data_end];
         if u32::from_le_bytes(layout[4..8].try_into().unwrap()) as usize == layout.len()
             && let Some((name, values)) = named_table_parts(layout)
             && rows == values.len()

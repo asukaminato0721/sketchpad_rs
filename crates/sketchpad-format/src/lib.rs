@@ -1,6 +1,79 @@
 //! Low-level GSP4 record framing, without document or geometry dependencies.
 //! Payload bytes and odd-length alignment remain owned by the caller.
 
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormatError {
+    InvalidHeader,
+    StartOutOfBounds,
+    TruncatedHeader { offset: usize },
+    LengthOverflow,
+    TruncatedPayload { offset: usize },
+    MissingPadding,
+    MissingPageTrailer,
+    PayloadOutOfBounds,
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidHeader => f.write_str("Expected a GSP4 document"),
+            Self::StartOutOfBounds => f.write_str("Record start is outside the input"),
+            Self::TruncatedHeader { offset } => write!(f, "Truncated record at {offset:#x}"),
+            Self::LengthOverflow => f.write_str("Record length overflow"),
+            Self::TruncatedPayload { offset } => write!(f, "Truncated payload at {offset:#x}"),
+            Self::MissingPadding => f.write_str("Missing record padding"),
+            Self::MissingPageTrailer => f.write_str("Missing page trailer"),
+            Self::PayloadOutOfBounds => f.write_str("Record payload is outside the input"),
+        }
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+impl From<FormatError> for String {
+    fn from(error: FormatError) -> Self {
+        error.to_string()
+    }
+}
+
+/// Bounds-checked cursor for reading little-endian values from binary record payloads.
+#[derive(Clone, Copy, Debug)]
+pub struct ByteReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
+    }
+
+    pub fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.offset.checked_add(len)?;
+        let slice = self.bytes.get(self.offset..end)?;
+        self.offset = end;
+        Some(slice)
+    }
+
+    pub fn read_u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.read_bytes(2)?.try_into().ok()?))
+    }
+
+    pub fn read_u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.read_bytes(4)?.try_into().ok()?))
+    }
+
+    pub fn read_f64(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.read_bytes(8)?.try_into().ok()?))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Record {
     pub kind: u32,
@@ -10,39 +83,54 @@ pub struct Record {
     pub end: usize,
 }
 pub type PageTitleSlot = (Option<usize>, usize, Option<String>);
+pub fn try_u32_at(b: &[u8], i: usize) -> Option<u32> {
+    let end = i.checked_add(4)?;
+    Some(u32::from_le_bytes(b.get(i..end)?.try_into().ok()?))
+}
+pub fn try_f64_at(b: &[u8], i: usize) -> Option<f64> {
+    let end = i.checked_add(8)?;
+    Some(f64::from_le_bytes(b.get(i..end)?.try_into().ok()?))
+}
 pub fn u32_at(b: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+    try_u32_at(b, i).expect("u32_at out of bounds")
 }
 pub fn f64_at(b: &[u8], i: usize) -> f64 {
-    f64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+    try_f64_at(b, i).expect("f64_at out of bounds")
+}
+pub fn records_typed(b: &[u8]) -> Result<Vec<Record>, FormatError> {
+    if b.len() < 12 || &b[..4] != b"GSP4" {
+        return Err(FormatError::InvalidHeader);
+    }
+    records_from_typed(b, 4)
 }
 pub fn records(b: &[u8]) -> Result<Vec<Record>, String> {
-    if b.len() < 12 || &b[..4] != b"GSP4" {
-        return Err("Expected a GSP4 document".into());
-    }
-    records_from(b, 4)
+    records_typed(b).map_err(Into::into)
 }
 
 /// Read records from a document or a headerless object group. Offsets remain
 /// relative to `b`. An empty group is valid. Payload ranges exclude alignment.
-pub fn records_from(b: &[u8], start: usize) -> Result<Vec<Record>, String> {
+pub fn records_from_typed(b: &[u8], start: usize) -> Result<Vec<Record>, FormatError> {
     if start > b.len() {
-        return Err("Record start is outside the input".into());
+        return Err(FormatError::StartOutOfBounds);
     }
     let mut out = Vec::new();
     let mut i = start;
     while i < b.len() {
         if b.len() - i < 8 {
-            return Err(format!("Truncated record at {i:#x}"));
+            return Err(FormatError::TruncatedHeader { offset: i });
         }
         let n = u32_at(b, i) as usize;
-        let end = (i + 8).checked_add(n).ok_or("Record length overflow")?;
+        let end = (i + 8)
+            .checked_add(n)
+            .ok_or(FormatError::LengthOverflow)?;
         if end > b.len() {
-            return Err(format!("Truncated payload at {i:#x}"));
+            return Err(FormatError::TruncatedPayload { offset: i });
         }
-        let aligned_end = end.checked_add(n % 2).ok_or("Record length overflow")?;
+        let aligned_end = end
+            .checked_add(n % 2)
+            .ok_or(FormatError::LengthOverflow)?;
         if aligned_end > b.len() {
-            return Err("Missing record padding".into());
+            return Err(FormatError::MissingPadding);
         }
         out.push(Record {
             kind: u32_at(b, i + 4),
@@ -54,28 +142,37 @@ pub fn records_from(b: &[u8], start: usize) -> Result<Vec<Record>, String> {
     }
     Ok(out)
 }
+pub fn records_from(b: &[u8], start: usize) -> Result<Vec<Record>, String> {
+    records_from_typed(b, start).map_err(Into::into)
+}
 pub fn page_title_slots(b: &[u8], rs: &[Record]) -> Result<Vec<PageTitleSlot>, String> {
     let mut slots = Vec::new();
     for (start, _) in rs.iter().enumerate().filter(|(_, r)| r.kind == 0x03e8) {
         let trailer = (start + 1..rs.len())
             .find(|&index| matches!(rs[index].kind, 0x03e8 | 0x03e9))
             .filter(|&index| rs[index].kind == 0x03e9)
-            .ok_or("Missing page trailer")?;
+            .ok_or(FormatError::MissingPageTrailer)?;
         let title = (start + 1..trailer).find(|&index| rs[index].kind == 0x044c);
-        let name = title.map(|index| {
-            let payload = &b[rs[index].data.clone()];
-            let end = payload
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(payload.len());
-            String::from_utf8_lossy(&payload[..end]).into_owned()
-        });
+        let name = match title {
+            Some(index) => {
+                let payload = b
+                    .get(rs[index].data.clone())
+                    .ok_or(FormatError::PayloadOutOfBounds)?;
+                let end = payload
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(payload.len());
+                Some(String::from_utf8_lossy(&payload[..end]).into_owned())
+            }
+            None => None,
+        };
         slots.push((title, trailer, name));
     }
     Ok(slots)
 }
 pub fn put_record(out: &mut Vec<u8>, kind: u32, data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    let len = u32::try_from(data.len()).expect("GSP4 record payload exceeds u32::MAX");
+    out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(&kind.to_le_bytes());
     out.extend_from_slice(data);
     if !data.len().is_multiple_of(2) {
@@ -226,5 +323,38 @@ mod tests {
         bytes.extend((-0.0f64).to_le_bytes());
         assert_eq!(u32_at(&bytes, 3), 0x1234_5678);
         assert_eq!(f64_at(&bytes, 7).to_bits(), (-0.0f64).to_bits());
+        assert_eq!(try_u32_at(&bytes, bytes.len()), None);
+        assert_eq!(try_f64_at(&bytes, bytes.len().saturating_sub(4)), None);
+        assert_eq!(try_u32_at(&bytes, usize::MAX), None);
+        let mut reader = ByteReader::new(&bytes[3..]);
+        assert_eq!(reader.read_u32(), Some(0x1234_5678));
+        assert_eq!(reader.read_f64().map(f64::to_bits), Some((-0.0f64).to_bits()));
+        assert_eq!(reader.remaining(), 0);
+        assert_eq!(reader.read_u16(), None);
+    }
+
+    #[test]
+    fn page_title_slots_rejects_out_of_bounds_record() {
+        let fake_records = vec![
+            Record {
+                kind: 0x03e8,
+                start: 4,
+                data: 12..12,
+                end: 12,
+            },
+            Record {
+                kind: 0x044c,
+                start: 12,
+                data: 20..999,
+                end: 1000,
+            },
+            Record {
+                kind: 0x03e9,
+                start: 1000,
+                data: 1008..1008,
+                end: 1008,
+            },
+        ];
+        assert!(page_title_slots(b"GSP412345678", &fake_records).is_err());
     }
 }
