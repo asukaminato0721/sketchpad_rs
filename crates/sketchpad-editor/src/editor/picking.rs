@@ -3,6 +3,33 @@ use crate::render::Viewport;
 use sketchpad_engine::document::{Document, Kind, LineMode, Point};
 use sketchpad_engine::graph::{GraphPoint, GridForm};
 
+fn point_to_straight_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, mode: LineMode) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    let t = if len_sq < 1e-6 {
+        0.
+    } else {
+        let raw = (p - a).dot(ab) / len_sq;
+        match mode {
+            LineMode::Segment => raw.clamp(0., 1.),
+            LineMode::Ray => raw.max(0.),
+            LineMode::Line => raw,
+        }
+    };
+    (p - (a + ab * t)).length()
+}
+
+fn point_to_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    point_to_straight_distance(p, a, b, LineMode::Segment)
+}
+
+fn polyline_distance(points: &[Point], v: &Viewport, p: egui::Pos2) -> Option<f32> {
+    points
+        .windows(2)
+        .map(|pair| point_to_segment_distance(p, v.screen(pair[0]), v.screen(pair[1])))
+        .min_by(f32::total_cmp)
+}
+
 impl Editor {
     fn point_hit_radius(&self) -> f32 {
         if self.tool != Tool::Select {
@@ -162,15 +189,12 @@ impl Editor {
         // Action controls take clicks before caption and image bounding boxes.
         if let Some(object) = doc.objects().iter().rev().find(|object| {
             doc.is_displayed(object.id)
-                && matches!(&object.kind, Kind::HideShowButton { label, anchor, .. }
-                    | Kind::AnimationButton { label, anchor, .. }
-                    | Kind::SoundButton { label, anchor, .. }
-                    | Kind::MovementButton { label, anchor, .. }
-                    | Kind::ScrollButton { label, anchor, .. }
-                    | Kind::PresentationButton { label, anchor, .. }
-                    | Kind::LinkUrlButton { label, anchor, .. }
-                    | Kind::LinkPageButton { label, anchor, .. }
-                    if self.action_button_rect(v, *anchor, label).contains(p))
+                && object
+                    .kind
+                    .action_button_caption()
+                    .is_some_and(|(label, anchor)| {
+                        self.action_button_rect(v, anchor, label).contains(p)
+                    })
         }) {
             return Some(object.id);
         }
@@ -348,35 +372,14 @@ impl Editor {
             .filter(|o| doc.is_displayed(o.id))
             .filter_map(|o| {
                 let distance = if let Some((a, b, mode)) = doc.line_points(o.id) {
-                    let (a, b) = (v.screen(a), v.screen(b));
-                    let ab = b - a;
-                    let t = if ab.length_sq() < 1e-6 {
-                        0.
-                    } else {
-                        (p - a).dot(ab) / ab.length_sq()
-                    };
-                    let t = match mode {
-                        LineMode::Segment => t.clamp(0., 1.),
-                        LineMode::Ray => t.max(0.),
-                        LineMode::Line => t,
-                    };
-                    (p - (a + ab * t)).length()
+                    point_to_straight_distance(p, v.screen(a), v.screen(b), mode)
                 } else if let Some((center, radius)) = doc.circle_points(o.id) {
                     ((p - v.screen(center)).length() - radius as f32 * v.scale).abs()
                 } else {
                     match o.kind {
                         ref kind if kind.is_arc() => {
                             let points = doc.arc_points(o.id, 96)?;
-                            points
-                                .windows(2)
-                                .map(|pair| {
-                                    let a = v.screen(pair[0]);
-                                    let b = v.screen(pair[1]);
-                                    let ab = b - a;
-                                    let t = ((p - a).dot(ab) / ab.length_sq()).clamp(0., 1.);
-                                    (p - (a + ab * t)).length()
-                                })
-                                .min_by(f32::total_cmp)?
+                            polyline_distance(&points, v, p)?
                         }
                         Kind::AngleMarker(..)
                         | Kind::SignedAngleValue(..)
@@ -392,22 +395,8 @@ impl Editor {
                             } else {
                                 marker
                                     .strokes
-                                    .into_iter()
-                                    .flat_map(|path| {
-                                        path.windows(2)
-                                            .map(|pair| {
-                                                let a = v.screen(pair[0]);
-                                                let b = v.screen(pair[1]);
-                                                let ab = b - a;
-                                                let t = if ab.length_sq() < 1e-6 {
-                                                    0.
-                                                } else {
-                                                    ((p - a).dot(ab) / ab.length_sq()).clamp(0., 1.)
-                                                };
-                                                (p - (a + ab * t)).length()
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })
+                                    .iter()
+                                    .filter_map(|path| polyline_distance(path, v, p))
                                     .min_by(f32::total_cmp)?
                             }
                         }
@@ -415,15 +404,7 @@ impl Editor {
                             .segment_marker_strokes(o.id)?
                             .into_iter()
                             .map(|[start, end]| {
-                                let a = v.screen(start);
-                                let b = v.screen(end);
-                                let ab = b - a;
-                                let t = if ab.length_sq() < 1e-6 {
-                                    0.
-                                } else {
-                                    ((p - a).dot(ab) / ab.length_sq()).clamp(0., 1.)
-                                };
-                                (p - (a + ab * t)).length()
+                                point_to_segment_distance(p, v.screen(start), v.screen(end))
                             })
                             .min_by(f32::total_cmp)?,
                         ref kind if kind.is_filled_region() => {
@@ -437,15 +418,7 @@ impl Editor {
                                     .iter()
                                     .zip(points.iter().cycle().skip(1))
                                     .take(points.len())
-                                    .map(|(a, b)| {
-                                        let ab = *b - *a;
-                                        let t = if ab.length_sq() < 1e-6 {
-                                            0.
-                                        } else {
-                                            ((p - *a).dot(ab) / ab.length_sq()).clamp(0., 1.)
-                                        };
-                                        (p - (*a + ab * t)).length()
-                                    })
+                                    .map(|(&a, &b)| point_to_segment_distance(p, a, b))
                                     .min_by(f32::total_cmp)?
                             }
                         }
@@ -481,21 +454,13 @@ impl Editor {
                                     .or_else(|| doc.sampled_mapped_strokes(o.id, 384))?;
                                 segments
                                     .iter()
-                                    .map(|(start, end, mode)| {
-                                        let a = v.screen(*start);
-                                        let b = v.screen(*end);
-                                        let ab = b - a;
-                                        let t = if ab.length_sq() < 1e-6 {
-                                            0.
-                                        } else {
-                                            let raw = (p - a).dot(ab) / ab.length_sq();
-                                            match mode {
-                                                LineMode::Segment => raw.clamp(0., 1.),
-                                                LineMode::Ray => raw.max(0.),
-                                                LineMode::Line => raw,
-                                            }
-                                        };
-                                        (p - (a + ab * t)).length()
+                                    .map(|&(start, end, mode)| {
+                                        point_to_straight_distance(
+                                            p,
+                                            v.screen(start),
+                                            v.screen(end),
+                                            mode,
+                                        )
                                     })
                                     .min_by(f32::total_cmp)?
                             }

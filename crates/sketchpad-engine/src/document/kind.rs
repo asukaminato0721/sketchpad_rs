@@ -265,18 +265,21 @@ impl Kind {
                 }
         )
     }
+    pub fn action_button_caption(&self) -> Option<(&str, (i16, i16))> {
+        match self {
+            Kind::HideShowButton { label, anchor, .. }
+            | Kind::AnimationButton { label, anchor, .. }
+            | Kind::SoundButton { label, anchor, .. }
+            | Kind::MovementButton { label, anchor, .. }
+            | Kind::ScrollButton { label, anchor, .. }
+            | Kind::PresentationButton { label, anchor, .. }
+            | Kind::LinkUrlButton { label, anchor, .. }
+            | Kind::LinkPageButton { label, anchor, .. } => Some((label.as_str(), *anchor)),
+            _ => None,
+        }
+    }
     pub fn is_action_button(&self) -> bool {
-        matches!(
-            self,
-            Kind::HideShowButton { .. }
-                | Kind::AnimationButton { .. }
-                | Kind::SoundButton { .. }
-                | Kind::MovementButton { .. }
-                | Kind::ScrollButton { .. }
-                | Kind::PresentationButton { .. }
-                | Kind::LinkUrlButton { .. }
-                | Kind::LinkPageButton { .. }
-        )
+        self.action_button_caption().is_some()
     }
     pub fn animation_button_source_label(&self) -> Option<&'static str> {
         match self {

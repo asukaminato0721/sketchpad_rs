@@ -325,16 +325,7 @@ pub fn branch_iteration_hit(vp: &Viewport, doc: &Document, id: usize, at: Pos2) 
     if let Some(polygons) = doc.polygon_iteration_images(id) {
         return polygons.into_iter().any(|(points, _)| {
             let points = points.into_iter().map(|p| vp.screen(p)).collect::<Vec<_>>();
-            let mut inside = false;
-            for i in 0..points.len() {
-                let (a, b) = (points[i], points[(i + 1) % points.len()]);
-                if (a.y > at.y) != (b.y > at.y)
-                    && at.x < (b.x - a.x) * (at.y - a.y) / (b.y - a.y) + a.x
-                {
-                    inside = !inside;
-                }
-            }
-            inside
+            point_in_polygon(&points, at)
         });
     }
     if doc
@@ -582,61 +573,68 @@ fn clipped_line(a: Pos2, b: Pos2, mode: LineMode, rect: Rect) -> Option<(Pos2, P
             if origin < min || origin > max {
                 return None;
             }
-            continue;
+        } else {
+            let t0 = (min - origin) / delta;
+            let t1 = (max - origin) / delta;
+            lo = lo.max(t0.min(t1));
+            hi = hi.min(t0.max(t1));
         }
-        let t0 = (min - origin) / delta;
-        let t1 = (max - origin) / delta;
-        lo = lo.max(t0.min(t1));
-        hi = hi.min(t0.max(t1));
     }
     (lo <= hi && lo.is_finite() && hi.is_finite()).then_some((a + d * lo, a + d * hi))
 }
 
-fn grid_lines_for_frame(doc: &Document, vp: &Viewport, frame_id: usize) -> Vec<(Pos2, Pos2)> {
-    let Some(frame) = doc.graph_frame(frame_id) else {
-        return Vec::new();
-    };
-    let mut lines = Vec::new();
+fn frame_viewport_bounds(
+    frame: &crate::graph::CoordinateFrame,
+    vp: &Viewport,
+) -> Option<(f64, f64, f64, f64)> {
     let corners = [
         vp.rect.left_top(),
         vp.rect.right_top(),
         vp.rect.left_bottom(),
         vp.rect.right_bottom(),
     ];
-    let coordinates = corners
-        .into_iter()
-        .filter_map(|corner| {
-            let world = vp.world(corner);
-            frame.coordinates(crate::graph::GraphPoint {
-                x: world.x,
-                y: world.y,
-            })
-        })
-        .collect::<Vec<_>>();
-    if coordinates.len() != 4 {
-        return Vec::new();
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    let mut ymin = f64::INFINITY;
+    let mut ymax = f64::NEG_INFINITY;
+    for corner in corners {
+        let world = vp.world(corner);
+        let p = frame.coordinates(crate::graph::GraphPoint {
+            x: world.x,
+            y: world.y,
+        })?;
+        xmin = xmin.min(p.x);
+        xmax = xmax.max(p.x);
+        ymin = ymin.min(p.y);
+        ymax = ymax.max(p.y);
     }
-    let (xmin, xmax) = coordinates
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.x), hi.max(p.x))
-        });
-    let (ymin, ymax) = coordinates
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.y), hi.max(p.y))
-        });
+    (xmin.is_finite() && xmax.is_finite() && ymin.is_finite() && ymax.is_finite())
+        .then_some((xmin, xmax, ymin, ymax))
+}
+
+fn grid_axis_steps(lo: f64, hi: f64) -> impl Iterator<Item = i64> {
+    let start = lo as i64;
+    let end = hi as i64;
+    let interval = ((hi - lo) / 200.).ceil().max(1.) as i64;
+    std::iter::successors(Some(start).filter(|&v| v <= end), move |&v| {
+        v.checked_add(interval).filter(|&next| next <= end)
+    })
+}
+
+fn grid_lines_for_frame(doc: &Document, vp: &Viewport, frame_id: usize) -> Vec<(Pos2, Pos2)> {
+    let Some(frame) = doc.graph_frame(frame_id) else {
+        return Vec::new();
+    };
+    let Some((xmin, xmax, ymin, ymax)) = frame_viewport_bounds(&frame, vp) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
     let bounds = [
         (xmin.floor() - 1., xmax.ceil() + 1.),
         (ymin.floor() - 1., ymax.ceil() + 1.),
     ];
     for (axis, &(lo, hi)) in bounds.iter().enumerate() {
-        if !lo.is_finite() || !hi.is_finite() {
-            continue;
-        }
-        let interval = ((hi - lo) / 200.).ceil().max(1.) as i64;
-        let mut value = lo as i64;
-        while value <= hi as i64 {
+        for value in grid_axis_steps(lo, hi) {
             let pair = if axis == 0 {
                 (
                     frame.world(value as f64, ymin - 1.),
@@ -658,13 +656,20 @@ fn grid_lines_for_frame(doc: &Document, vp: &Viewport, frame_id: usize) -> Vec<(
             {
                 lines.push(line);
             }
-            value = value.saturating_add(interval);
-            if value == i64::MAX {
-                break;
-            }
         }
     }
     lines
+}
+
+fn polar_unit_96() -> &'static [(f64, f64); 97] {
+    static TABLE: std::sync::OnceLock<[(f64, f64); 97]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|sample| {
+            let angle = std::f64::consts::TAU * sample as f64 / 96.;
+            let (sin, cos) = angle.sin_cos();
+            (cos, sin)
+        })
+    })
 }
 
 fn polar_grid_for_frame(
@@ -691,13 +696,14 @@ fn polar_grid_for_frame(
         return (Vec::new(), Vec::new());
     }
     let radius = radius.ceil().min(200.) as usize;
-    let mut paths = Vec::new();
+    let unit = polar_unit_96();
+    let mut paths = Vec::with_capacity(radius + 24);
     let mut dots = Vec::new();
     for r in 1..=radius {
+        let rf = r as f64;
         let mut circle = Vec::with_capacity(97);
-        for sample in 0..=96 {
-            let angle = std::f64::consts::TAU * sample as f64 / 96.;
-            if let Some(at) = frame.world(r as f64 * angle.cos(), r as f64 * angle.sin()) {
+        for &(cos, sin) in unit {
+            if let Some(at) = frame.world(rf * cos, rf * sin) {
                 circle.push(vp.screen(Point { x: at.x, y: at.y }));
             }
         }
@@ -705,8 +711,8 @@ fn polar_grid_for_frame(
             paths.push(circle);
         }
         for spoke in 0..24 {
-            let angle = std::f64::consts::TAU * spoke as f64 / 24.;
-            if let Some(at) = frame.world(r as f64 * angle.cos(), r as f64 * angle.sin()) {
+            let (cos, sin) = unit[spoke * 4];
+            if let Some(at) = frame.world(rf * cos, rf * sin) {
                 let screen = vp.screen(Point { x: at.x, y: at.y });
                 if vp.rect.contains(screen) {
                     dots.push(screen);
@@ -718,9 +724,10 @@ fn polar_grid_for_frame(
         x: frame.origin.x,
         y: frame.origin.y,
     });
+    let max_r = radius as f64;
     for spoke in 0..24 {
-        let angle = std::f64::consts::TAU * spoke as f64 / 24.;
-        if let Some(at) = frame.world(radius as f64 * angle.cos(), radius as f64 * angle.sin()) {
+        let (cos, sin) = unit[spoke * 4];
+        if let Some(at) = frame.world(max_r * cos, max_r * sin) {
             paths.push(vec![origin, vp.screen(Point { x: at.x, y: at.y })]);
         }
     }
@@ -731,47 +738,14 @@ fn square_grid_points_for_frame(doc: &Document, vp: &Viewport, frame_id: usize) 
     let Some(frame) = doc.graph_frame(frame_id) else {
         return Vec::new();
     };
-    let corners = [
-        vp.rect.left_top(),
-        vp.rect.right_top(),
-        vp.rect.left_bottom(),
-        vp.rect.right_bottom(),
-    ];
-    let coordinates = corners
-        .into_iter()
-        .filter_map(|corner| {
-            let world = vp.world(corner);
-            frame.coordinates(crate::graph::GraphPoint {
-                x: world.x,
-                y: world.y,
-            })
-        })
-        .collect::<Vec<_>>();
-    if coordinates.len() != 4 {
+    let Some((xmin, xmax, ymin, ymax)) = frame_viewport_bounds(&frame, vp) else {
         return Vec::new();
-    }
-    let (xmin, xmax) = coordinates
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.x), hi.max(p.x))
-        });
-    let (ymin, ymax) = coordinates
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.y), hi.max(p.y))
-        });
+    };
     let (x_lo, x_hi) = (xmin.floor() - 1., xmax.ceil() + 1.);
     let (y_lo, y_hi) = (ymin.floor() - 1., ymax.ceil() + 1.);
-    if !x_lo.is_finite() || !x_hi.is_finite() || !y_lo.is_finite() || !y_hi.is_finite() {
-        return Vec::new();
-    }
-    let x_interval = ((x_hi - x_lo) / 200.).ceil().max(1.) as i64;
-    let y_interval = ((y_hi - y_lo) / 200.).ceil().max(1.) as i64;
     let mut points = Vec::new();
-    let mut gx = x_lo as i64;
-    while gx <= x_hi as i64 {
-        let mut gy = y_lo as i64;
-        while gy <= y_hi as i64 {
+    for gx in grid_axis_steps(x_lo, x_hi) {
+        for gy in grid_axis_steps(y_lo, y_hi) {
             if let Some(world) = frame.world(gx as f64, gy as f64) {
                 let screen = vp.screen(Point {
                     x: world.x,
@@ -781,14 +755,6 @@ fn square_grid_points_for_frame(doc: &Document, vp: &Viewport, frame_id: usize) 
                     points.push(screen);
                 }
             }
-            gy = gy.saturating_add(y_interval);
-            if gy == i64::MAX {
-                break;
-            }
-        }
-        gx = gx.saturating_add(x_interval);
-        if gx == i64::MAX {
-            break;
         }
     }
     points
@@ -2085,24 +2051,15 @@ fn svg_page_with_layout(
         }
     }
     svg.push_str("</g>\n");
-    for object in doc
+    for (label, anchor) in doc
         .objects()
         .iter()
         .filter(|object| doc.is_displayed(object.id))
+        .filter_map(|object| object.kind.action_button_caption())
     {
-        if let Kind::HideShowButton { label, anchor, .. }
-        | Kind::AnimationButton { label, anchor, .. }
-        | Kind::SoundButton { label, anchor, .. }
-        | Kind::MovementButton { label, anchor, .. }
-        | Kind::ScrollButton { label, anchor, .. }
-        | Kind::PresentationButton { label, anchor, .. }
-        | Kind::LinkUrlButton { label, anchor, .. }
-        | Kind::LinkPageButton { label, anchor, .. } = &object.kind
-        {
-            let box_rect = action_button_rect(vp, *anchor, label).translate(button_offset);
-            writeln!(svg, "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"3\" fill=\"#e7e9ed\" stroke=\"#5e6672\"/>", box_rect.min.x, box_rect.min.y, box_rect.width(), box_rect.height()).unwrap();
-            writeln!(svg, "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"14\" fill=\"#20242a\">{}</text>", box_rect.min.x + 5., box_rect.min.y + 15., xml_text(label)).unwrap();
-        }
+        let box_rect = action_button_rect(vp, anchor, label).translate(button_offset);
+        writeln!(svg, "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"3\" fill=\"#e7e9ed\" stroke=\"#5e6672\"/>", box_rect.min.x, box_rect.min.y, box_rect.width(), box_rect.height()).unwrap();
+        writeln!(svg, "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"14\" fill=\"#20242a\">{}</text>", box_rect.min.x + 5., box_rect.min.y + 15., xml_text(label)).unwrap();
     }
     for (at, label, vertical) in trigonometric_axis_labels(doc, vp) {
         writeln!(svg, "<text x=\"{}\" y=\"{}\" text-anchor=\"{}\" dominant-baseline=\"{}\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#24303d\">{label}</text>", at.x, at.y, if vertical { "end" } else { "middle" }, if vertical { "middle" } else { "hanging" }).unwrap();
@@ -2114,33 +2071,39 @@ fn svg_page_with_layout(
     Ok(svg)
 }
 pub fn polygon_triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
-    if points.len() < 3 {
+    let n = points.len();
+    if n < 3 {
         return Vec::new();
     }
     let cross = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     let signed_area: f32 = points
         .iter()
         .zip(points.iter().cycle().skip(1))
-        .take(points.len())
+        .take(n)
         .map(|(a, b)| a.x * b.y - b.x * a.y)
         .sum();
     let winding = signed_area.signum();
-    let mut remaining: Vec<usize> = (0..points.len()).collect();
-    let mut triangles = Vec::with_capacity(points.len() - 2);
-    while remaining.len() >= 3 {
-        let mut ear = None;
-        for i in 0..remaining.len() {
-            let a = points[remaining[(i + remaining.len() - 1) % remaining.len()]];
+    if winding != 0.0
+        && (0..n).all(|i| cross(points[(i + n - 1) % n], points[i], points[(i + 1) % n]) * winding >= -1e-5)
+    {
+        return (1..n - 1).map(|i| [0, i, i + 1]).collect();
+    }
+    let mut remaining: Vec<usize> = (0..n).collect();
+    let mut triangles = Vec::with_capacity(n - 2);
+    let mut progress = true;
+    while remaining.len() >= 3 && progress {
+        let len = remaining.len();
+        let ear = (0..len).find_map(|i| {
+            let prev = (i + len - 1) % len;
+            let next = (i + 1) % len;
+            let a = points[remaining[prev]];
             let b = points[remaining[i]];
-            let c = points[remaining[(i + 1) % remaining.len()]];
+            let c = points[remaining[next]];
             if cross(a, b, c) * winding <= 1e-4 {
-                continue;
+                return None;
             }
             let has_inner = remaining.iter().enumerate().any(|(j, &vertex)| {
-                if j == i
-                    || j == (i + 1) % remaining.len()
-                    || j == (i + remaining.len() - 1) % remaining.len()
-                {
+                if j == i || j == next || j == prev {
                     return false;
                 }
                 let p = points[vertex];
@@ -2148,20 +2111,14 @@ pub fn polygon_triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
                     && cross(b, c, p) * winding >= -1e-4
                     && cross(c, a, p) * winding >= -1e-4
             });
-            if !has_inner {
-                ear = Some(i);
-                triangles.push([
-                    remaining[(i + remaining.len() - 1) % remaining.len()],
-                    remaining[i],
-                    remaining[(i + 1) % remaining.len()],
-                ]);
-                break;
-            }
+            (!has_inner).then_some((i, [remaining[prev], remaining[i], remaining[next]]))
+        });
+        if let Some((index, triangle)) = ear {
+            triangles.push(triangle);
+            remaining.remove(index);
+        } else {
+            progress = false;
         }
-        let Some(index) = ear else {
-            break;
-        };
-        remaining.remove(index);
     }
     triangles
 }

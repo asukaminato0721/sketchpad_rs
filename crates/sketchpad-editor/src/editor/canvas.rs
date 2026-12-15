@@ -588,16 +588,8 @@ impl Editor {
                             );
                         }
                     }
-                    if let Kind::HideShowButton { label, anchor, .. }
-                    | Kind::AnimationButton { label, anchor, .. }
-                    | Kind::SoundButton { label, anchor, .. }
-                    | Kind::MovementButton { label, anchor, .. }
-                    | Kind::ScrollButton { label, anchor, .. }
-                    | Kind::PresentationButton { label, anchor, .. }
-                    | Kind::LinkUrlButton { label, anchor, .. }
-                    | Kind::LinkPageButton { label, anchor, .. } = &object.kind
-                    {
-                        let box_rect = self.action_button_rect(&vp, *anchor, label);
+                    if let Some((label, anchor)) = object.kind.action_button_caption() {
+                        let box_rect = self.action_button_rect(&vp, anchor, label);
                         ui.painter().rect_filled(
                             box_rect,
                             3.,

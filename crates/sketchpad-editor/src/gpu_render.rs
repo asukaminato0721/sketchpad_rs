@@ -1,6 +1,18 @@
 //! GPU geometry renderer (wgpu pipeline, indexed vertex/index buffer reuse, 4x MSAA).
 
 use super::*;
+use std::sync::OnceLock;
+
+fn unit_disk_20() -> &'static [(f32, f32); 20] {
+    static TABLE: OnceLock<[(f32, f32); 20]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 20.0;
+            let (sin, cos) = a.sin_cos();
+            (cos, sin)
+        })
+    })
+}
 
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
@@ -25,15 +37,14 @@ struct Vertex {
     color: [f32; 4],
 }
 
-struct Mesh {
-    vertices: Vec<Vertex>,
-    indices: Vec<u32>,
-    width: f32,
-    height: f32,
-    ppp: f32,
+struct Mesh<'a> {
+    vertices: &'a mut Vec<Vertex>,
+    indices: &'a mut Vec<u32>,
+    scale_x: f32,
+    scale_y: f32,
     is_srgb: bool,
 }
-impl Mesh {
+impl Mesh<'_> {
     fn locus_strokes(
         &mut self,
         vp: &Viewport,
@@ -41,10 +52,10 @@ impl Mesh {
         selection_color: Option<[f32; 4]>,
         alpha: f32,
     ) {
-        for sample in samples {
-            let VisualStyle::Stroke { line, color } = sample.style else {
-                continue;
-            };
+        for (sample, line, color) in samples.iter().filter_map(|sample| match sample.style {
+            VisualStyle::Stroke { line, color } => Some((sample, line, color)),
+            _ => None,
+        }) {
             if let Some((a, b)) = clipped_line(
                 vp.screen(sample.start),
                 vp.screen(sample.end),
@@ -60,8 +71,9 @@ impl Mesh {
             }
         }
     }
-    fn v(&self, p: Pos2, c: [f32; 4]) -> Vertex {
-        let color = if self.is_srgb {
+    #[inline]
+    fn linear_color(&self, c: [f32; 4]) -> [f32; 4] {
+        if self.is_srgb {
             [
                 srgb_to_linear(c[0]),
                 srgb_to_linear(c[1]),
@@ -70,37 +82,45 @@ impl Mesh {
             ]
         } else {
             c
-        };
+        }
+    }
+    #[inline]
+    fn v_linear(&self, p: Pos2, color: [f32; 4]) -> Vertex {
         Vertex {
-            pos: [
-                2. * p.x * self.ppp / self.width - 1.,
-                1. - 2. * p.y * self.ppp / self.height,
-            ],
+            pos: [p.x * self.scale_x - 1., 1. - p.y * self.scale_y],
             color,
         }
     }
     fn tri(&mut self, a: Pos2, b: Pos2, c: Pos2, col: [f32; 4]) {
+        let color = self.linear_color(col);
         let base = self.vertices.len() as u32;
-        self.vertices
-            .extend_from_slice(&[self.v(a, col), self.v(b, col), self.v(c, col)]);
+        self.vertices.extend_from_slice(&[
+            self.v_linear(a, color),
+            self.v_linear(b, color),
+            self.v_linear(c, color),
+        ]);
         self.indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
-    fn line(&mut self, a: Pos2, b: Pos2, w: f32, col: [f32; 4]) {
+    fn line_linear(&mut self, a: Pos2, b: Pos2, w: f32, color: [f32; 4]) {
         let d = b - a;
         let n = d.length();
         if n < 0.01 {
             return;
         }
-        let off = egui::vec2(-d.y / n, d.x / n) * w / 2.;
+        let off = egui::vec2(-d.y / n, d.x / n) * (w * 0.5);
         let base = self.vertices.len() as u32;
         self.vertices.extend_from_slice(&[
-            self.v(a + off, col),
-            self.v(b + off, col),
-            self.v(b - off, col),
-            self.v(a - off, col),
+            self.v_linear(a + off, color),
+            self.v_linear(b + off, color),
+            self.v_linear(b - off, color),
+            self.v_linear(a - off, color),
         ]);
         self.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    fn line(&mut self, a: Pos2, b: Pos2, w: f32, col: [f32; 4]) {
+        let color = self.linear_color(col);
+        self.line_linear(a, b, w, color);
     }
     fn styled_path(
         &mut self,
@@ -113,12 +133,13 @@ impl Mesh {
             return;
         }
         let width = line_width(style.width);
+        let linear = self.linear_color(color);
         if style.pattern == LinePattern::Solid {
             for pair in points.windows(2) {
-                self.line(pair[0], pair[1], width, color);
+                self.line_linear(pair[0], pair[1], width, linear);
             }
             if closed {
-                self.line(points[points.len() - 1], points[0], width, color);
+                self.line_linear(points[points.len() - 1], points[0], width, linear);
             }
             return;
         }
@@ -154,11 +175,11 @@ impl Mesh {
                 .min(length - along)
                 .max(0.001);
                 if phase < on {
-                    self.line(
+                    self.line_linear(
                         a + delta * (along / length),
                         a + delta * ((along + step) / length),
                         width,
-                        color,
+                        linear,
                     );
                 }
                 along += step;
@@ -172,14 +193,63 @@ impl Mesh {
             emit_dashed_edge(points[points.len() - 1], points[0]);
         }
     }
+    fn circle(
+        &mut self,
+        center: Pos2,
+        radius: f32,
+        style: SegmentLineStyle,
+        color: [f32; 4],
+        segments: Option<usize>,
+    ) {
+        if !(radius > 0.5 && radius < 100_000.) {
+            return;
+        }
+        let n = segments.unwrap_or_else(|| ((radius * 0.45) as usize).clamp(32, 256));
+        let (sin_step, cos_step) = (std::f32::consts::TAU / n as f32).sin_cos();
+        if style.pattern == LinePattern::Solid {
+            let width = line_width(style.width);
+            let linear = self.linear_color(color);
+            self.vertices.reserve(n * 4);
+            self.indices.reserve(n * 6);
+            let (mut ux, mut uy) = (1.0f32, 0.0f32);
+            let start = center + egui::vec2(radius, 0.0);
+            let mut prev = start;
+            for step in 1..=n {
+                let next = if step == n {
+                    start
+                } else {
+                    let nx = ux * cos_step - uy * sin_step;
+                    let ny = ux * sin_step + uy * cos_step;
+                    ux = nx;
+                    uy = ny;
+                    center + egui::vec2(ux * radius, uy * radius)
+                };
+                self.line_linear(prev, next, width, linear);
+                prev = next;
+            }
+            return;
+        }
+        let mut points = Vec::with_capacity(n);
+        let (mut ux, mut uy) = (1.0f32, 0.0f32);
+        for _ in 0..n {
+            points.push(center + egui::vec2(ux * radius, uy * radius));
+            let nx = ux * cos_step - uy * sin_step;
+            let ny = ux * sin_step + uy * cos_step;
+            ux = nx;
+            uy = ny;
+        }
+        self.styled_path(&points, true, style, color);
+    }
     fn disk(&mut self, p: Pos2, r: f32, col: [f32; 4]) {
         const SEGMENTS: u32 = 20;
+        let color = self.linear_color(col);
         let center_idx = self.vertices.len() as u32;
-        self.vertices.push(self.v(p, col));
-        for i in 0..SEGMENTS {
-            let a = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
+        self.vertices.reserve(SEGMENTS as usize + 1);
+        self.indices.reserve(SEGMENTS as usize * 3);
+        self.vertices.push(self.v_linear(p, color));
+        for &(cos, sin) in unit_disk_20() {
             self.vertices
-                .push(self.v(p + egui::vec2(a.cos(), a.sin()) * r, col));
+                .push(self.v_linear(p + egui::vec2(cos * r, sin * r), color));
         }
         for i in 0..SEGMENTS {
             let next = (i + 1) % SEGMENTS;
@@ -195,15 +265,40 @@ impl Mesh {
         if triangles.is_empty() {
             return;
         }
+        let color = self.linear_color(fill);
         let base = self.vertices.len() as u32;
+        self.vertices.reserve(points.len());
+        self.indices.reserve(triangles.len() * 3);
         for &point in points {
-            let vertex = self.v(point, fill);
-            self.vertices.push(vertex);
+            self.vertices.push(self.v_linear(point, color));
         }
         for [a, b, c] in triangles {
             self.indices
                 .extend_from_slice(&[base + a as u32, base + b as u32, base + c as u32]);
         }
+    }
+}
+
+fn upload_growable_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slot: &mut Option<(wgpu::Buffer, usize)>,
+    label: &'static str,
+    usage: wgpu::BufferUsages,
+    bytes: &[u8],
+) {
+    if slot.as_ref().is_none_or(|(_, cap)| *cap < bytes.len()) {
+        let cap = bytes.len().next_power_of_two().max(4096);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: cap as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        *slot = Some((buffer, cap));
+    }
+    if let Some((buffer, _)) = slot {
+        queue.write_buffer(buffer, 0, bytes);
     }
 }
 
@@ -224,6 +319,8 @@ pub struct GeometryRenderer {
     msaa_target: Option<(wgpu::TextureView, [u32; 2])>,
     vertex_buffer: Option<(wgpu::Buffer, usize)>,
     index_buffer: Option<(wgpu::Buffer, usize)>,
+    scratch_vertices: Vec<Vertex>,
+    scratch_indices: Vec<u32>,
     cached_doc: Option<std::sync::Arc<crate::document::EvaluatedDocument>>,
     cached_key: Option<MeshCacheKey>,
     cached_index_count: u32,
@@ -302,6 +399,8 @@ impl GeometryRenderer {
             msaa_target: None,
             vertex_buffer: None,
             index_buffer: None,
+            scratch_vertices: Vec::new(),
+            scratch_indices: Vec::new(),
             cached_doc: None,
             cached_key: None,
             cached_index_count: 0,
@@ -356,53 +455,34 @@ impl GeometryRenderer {
             && self.cached_key.as_ref() == Some(&cache_key);
         if !cache_hit {
             doc.prepare_locus_strokes(384);
+            self.scratch_vertices.clear();
+            self.scratch_indices.clear();
             let mut mesh = Mesh {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-                width: size[0] as f32,
-                height: size[1] as f32,
-                ppp,
+                vertices: &mut self.scratch_vertices,
+                indices: &mut self.scratch_indices,
+                scale_x: 2.0 * ppp / size[0] as f32,
+                scale_y: 2.0 * ppp / size[1] as f32,
                 is_srgb: self.format.is_srgb(),
             };
             Self::build_mesh(&mut mesh, doc, vp, traces, &preferences);
-            self.cached_index_count = mesh.indices.len() as u32;
-            if !mesh.vertices.is_empty() && !mesh.indices.is_empty() {
-                let vertex_bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
-                let index_bytes: &[u8] = bytemuck::cast_slice(&mesh.indices);
-                let needs_vbuf = self
-                    .vertex_buffer
-                    .as_ref()
-                    .is_none_or(|(_, cap)| *cap < vertex_bytes.len());
-                if needs_vbuf {
-                    let cap = vertex_bytes.len().next_power_of_two().max(4096);
-                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("sketch vertices"),
-                        size: cap as u64,
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    self.vertex_buffer = Some((buffer, cap));
-                }
-                if let Some((buffer, _)) = &self.vertex_buffer {
-                    queue.write_buffer(buffer, 0, vertex_bytes);
-                }
-                let needs_ibuf = self
-                    .index_buffer
-                    .as_ref()
-                    .is_none_or(|(_, cap)| *cap < index_bytes.len());
-                if needs_ibuf {
-                    let cap = index_bytes.len().next_power_of_two().max(4096);
-                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("sketch indices"),
-                        size: cap as u64,
-                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    self.index_buffer = Some((buffer, cap));
-                }
-                if let Some((buffer, _)) = &self.index_buffer {
-                    queue.write_buffer(buffer, 0, index_bytes);
-                }
+            self.cached_index_count = self.scratch_indices.len() as u32;
+            if !self.scratch_vertices.is_empty() && !self.scratch_indices.is_empty() {
+                upload_growable_buffer(
+                    device,
+                    queue,
+                    &mut self.vertex_buffer,
+                    "sketch vertices",
+                    wgpu::BufferUsages::VERTEX,
+                    bytemuck::cast_slice(&self.scratch_vertices),
+                );
+                upload_growable_buffer(
+                    device,
+                    queue,
+                    &mut self.index_buffer,
+                    "sketch indices",
+                    wgpu::BufferUsages::INDEX,
+                    bytemuck::cast_slice(&self.scratch_indices),
+                );
             }
             if traces.is_empty() {
                 self.cached_doc = Some(std::sync::Arc::clone(doc));
@@ -542,14 +622,13 @@ impl GeometryRenderer {
             mesh.line(a, b, 1., if is_selected { selected } else { dark });
         }
         let trace_now = std::time::Instant::now();
-        for sample in traces {
+        for (sample, alpha) in traces.iter().filter_map(|sample| {
             let alpha = preferences.trace_fade_seconds.map_or(1., |seconds| {
                 (1. - trace_now.duration_since(sample.created_at).as_secs_f32() / seconds)
                     .clamp(0., 1.)
             });
-            if alpha <= 0. {
-                continue;
-            }
+            (alpha > 0.).then_some((sample, alpha))
+        }) {
             match &sample.mark {
                 TraceMark::Point(point, color) => {
                     mesh.disk(vp.screen(*point), 2., rgba(*color, alpha));
@@ -564,22 +643,15 @@ impl GeometryRenderer {
                     }
                 }
                 TraceMark::Circle(center, radius, color) => {
-                    let center = vp.screen(*center);
-                    let radius = (*radius as f32 * vp.scale).abs();
-                    let points = (0..64)
-                        .map(|step| {
-                            let angle = step as f32 * std::f32::consts::TAU / 64.;
-                            center + egui::vec2(angle.cos(), angle.sin()) * radius
-                        })
-                        .collect::<Vec<_>>();
-                    mesh.styled_path(
-                        &points,
-                        true,
+                    mesh.circle(
+                        vp.screen(*center),
+                        (*radius as f32 * vp.scale).abs(),
                         SegmentLineStyle {
                             width: LineWidth::Hairline,
                             pattern: LinePattern::Solid,
                         },
                         rgba(*color, alpha),
+                        Some(64),
                     );
                 }
                 TraceMark::Arc(points, color) => {
@@ -610,10 +682,7 @@ impl GeometryRenderer {
         }
         // Draw paths first and points last.
         let mut polygon_fills = ordered_region_fills(doc).into_iter();
-        for o in doc.objects() {
-            if !doc.is_displayed(o.id) {
-                continue;
-            }
+        for o in doc.objects().iter().filter(|o| doc.is_displayed(o.id)) {
             let is_selected = doc.selected.contains(&o.id)
                 || matches!(o.kind,Kind::IterationBinding(_,parent) if doc.selected.contains(&parent));
             let col = if is_selected {
@@ -722,18 +791,13 @@ impl GeometryRenderer {
             }
             if let Some(circles) = doc.circle_iteration_images(o.id) {
                 for (center, radius) in circles {
-                    let c = vp.screen(center);
-                    let r = (radius as f32 * vp.scale).abs();
-                    if r > 0.5 && r < 100000. {
-                        let n = ((r * 0.45) as usize).clamp(32, 256);
-                        let points = (0..n)
-                            .map(|i| {
-                                let t = i as f32 * std::f32::consts::TAU / n as f32;
-                                c + egui::vec2(t.cos(), t.sin()) * r
-                            })
-                            .collect::<Vec<_>>();
-                        mesh.styled_path(&points, true, stroke, col);
-                    }
+                    mesh.circle(
+                        vp.screen(center),
+                        (radius as f32 * vp.scale).abs(),
+                        stroke,
+                        col,
+                        None,
+                    );
                 }
             }
             if let Some(segments) = doc.segment_iteration_images(o.id) {
@@ -846,18 +910,13 @@ impl GeometryRenderer {
             match o.kind {
                 ref kind if kind.is_circle() => {
                     if let Some((a, radius)) = doc.circle_points(o.id) {
-                        let c = vp.screen(a);
-                        let r = (radius as f32 * vp.scale).abs();
-                        if r > 0.5 && r < 100000. {
-                            let n = ((r * 0.45) as usize).clamp(32, 256);
-                            let points = (0..n)
-                                .map(|i| {
-                                    let t = i as f32 * std::f32::consts::TAU / n as f32;
-                                    c + egui::vec2(t.cos(), t.sin()) * r
-                                })
-                                .collect::<Vec<_>>();
-                            mesh.styled_path(&points, true, stroke, col);
-                        }
+                        mesh.circle(
+                            vp.screen(a),
+                            (radius as f32 * vp.scale).abs(),
+                            stroke,
+                            col,
+                            None,
+                        );
                     }
                 }
                 ref kind if kind.is_arc() => {
@@ -936,10 +995,7 @@ impl GeometryRenderer {
                 _ => {}
             }
         }
-        for o in doc.objects() {
-            if !doc.is_displayed(o.id) {
-                continue;
-            }
+        for o in doc.objects().iter().filter(|o| doc.is_displayed(o.id)) {
             if let Some(p) = doc.position(o.id) {
                 let (radius, color) = match doc.effective_visual_style(o.id) {
                     Some(VisualStyle::Point { shape, color }) => {
