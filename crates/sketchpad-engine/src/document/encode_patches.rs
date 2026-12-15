@@ -5,13 +5,27 @@ use super::{Document, IterationDepth, Kind, Object};
 use crate::plot_points_records::PlotPointsMode;
 use crate::{function_records, style_records, text_object, text_style_records};
 
+fn apply_reverse_splices(bytes: &mut Vec<u8>, edits: &mut [(usize, usize, Vec<u8>)]) {
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+    for (start, end, replacement) in edits {
+        bytes.splice(*start..*end, replacement.iter().copied());
+    }
+}
+
+fn group_header_indices(rs: &[super::Record]) -> Vec<usize> {
+    document_record_indices(rs)
+        .into_iter()
+        .filter(|&index| rs[index].kind == 0x07d0)
+        .collect()
+}
+
 impl Document {
     pub(super) fn patch_arrow_selectability(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        if !self.dirty {
+            return Ok(bytes);
+        }
         let rs = records(&bytes)?;
-        let headers = document_record_indices(&rs)
-            .into_iter()
-            .filter(|&index| rs[index].kind == 0x07d0)
-            .collect::<Vec<_>>();
+        let headers = group_header_indices(&rs);
         let mut objects = self
             .objects
             .iter()
@@ -41,19 +55,22 @@ impl Document {
                 _ => {}
             }
         }
-        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
-        for (start, end, replacement) in edits {
-            bytes.splice(start..end, replacement);
-        }
+        apply_reverse_splices(&mut bytes, &mut edits);
         Ok(bytes)
     }
 
     pub(super) fn patch_split_points(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        let has_split_candidate = self.objects.iter().any(|object| {
+            !object.deleted
+                && object.id <= self.source_count
+                && matches!(object.kind, Kind::Free(_))
+                && object.point_offset.is_none()
+        });
+        if !has_split_candidate {
+            return Ok(bytes);
+        }
         let rs = records(&bytes)?;
-        let headers = document_record_indices(&rs)
-            .into_iter()
-            .filter(|&index| rs[index].kind == 0x07d0)
-            .collect::<Vec<_>>();
+        let headers = group_header_indices(&rs);
         let objects = self
             .objects
             .iter()
@@ -63,20 +80,16 @@ impl Document {
             return Err("Object group count mismatch while splitting points".into());
         }
         let mut edits = Vec::new();
-        for (&start_index, object) in headers.iter().zip(objects) {
-            if object.id > self.source_count {
-                continue;
-            }
+        for (&start_index, object) in headers.iter().zip(objects).filter(|(start_index, object)| {
+            object.id <= self.source_count
+                && matches!(object.kind, Kind::Free(_))
+                && object.point_offset.is_none()
+                && u32_at(&bytes, rs[**start_index].data.start) & 0xffff != 0
+        }) {
             let Kind::Free(point) = object.kind else {
-                continue;
+                unreachable!()
             };
-            if object.point_offset.is_some() {
-                continue;
-            }
             let header_record = &rs[start_index];
-            if u32_at(&bytes, header_record.data.start) & 0xffff == 0 {
-                continue;
-            }
             let end_index = rs[start_index..]
                 .iter()
                 .position(|record| record.kind == 0x07d7)
@@ -100,10 +113,7 @@ impl Document {
             put_record(&mut replacement, 0x07d7, &[]);
             edits.push((header_record.start, rs[end_index].data.end, replacement));
         }
-        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
-        for (start, end, replacement) in edits {
-            bytes.splice(start..end, replacement);
-        }
+        apply_reverse_splices(&mut bytes, &mut edits);
         Ok(bytes)
     }
 
@@ -198,7 +208,14 @@ impl Document {
         &self,
         mut bytes: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
-        if !self.dirty {
+        if !self.dirty
+            || !self.objects.iter().any(|object| {
+                !object.deleted
+                    && !matches!(object.kind, Kind::Unsupported(_))
+                    && (object.measurement_anchor.is_some()
+                        || object.measurement_precision.is_some())
+            })
+        {
             return Ok(bytes);
         }
         let rs = records(&bytes)?;
@@ -218,13 +235,9 @@ impl Document {
                         .ok_or("Object group count mismatch in patch_measurement_precisions")?,
                 );
             } else if record.kind == 0x0903 {
-                if let Some(object) = current {
-                    // Unsupported groups retain their source records. Their
-                    // numeric-looking metadata does not authorize rewriting a
-                    // measurement format that has not been decoded.
-                    if matches!(object.kind, Kind::Unsupported(_)) {
-                        continue;
-                    }
+                if let Some(object) = current
+                    && !matches!(object.kind, Kind::Unsupported(_))
+                {
                     if let Some(anchor) = object.measurement_anchor {
                         if record.data.len() != 32 {
                             return Err("Invalid measurement caption record".into());
@@ -482,6 +495,22 @@ impl Document {
         Ok(bytes)
     }
     pub(super) fn patch_iteration_properties(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        let has_iteration = self.objects.iter().any(|object| {
+            !object.deleted
+                && matches!(
+                    object.kind,
+                    Kind::PointParameterIteration(..)
+                        | Kind::BranchingPolygonIteration { .. }
+                        | Kind::MappedPointIteration { .. }
+                        | Kind::PointIteration(..)
+                        | Kind::SegmentIteration(..)
+                        | Kind::CircleIteration(..)
+                        | Kind::RayIteration(..)
+                )
+        });
+        if !has_iteration {
+            return Ok(bytes);
+        }
         let rs = records(&bytes)?;
         let mut objects = self.objects.iter().filter(|o| !o.deleted);
         let mut current = None;
@@ -526,6 +555,14 @@ impl Document {
         &self,
         mut bytes: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
+        let expected = self
+            .objects
+            .iter()
+            .filter(|object| !object.deleted && matches!(object.kind, Kind::SampledImage(_)))
+            .count();
+        if expected == 0 {
+            return Ok(bytes);
+        }
         let rs = records(&bytes)?;
         let mut objects = self
             .objects
@@ -533,10 +570,6 @@ impl Document {
             .filter(|object| !object.deleted)
             .collect::<Vec<_>>();
         objects.sort_by_key(|object| (object.page, object.id > self.source_count, object.id));
-        let expected = objects
-            .iter()
-            .filter(|object| matches!(object.kind, Kind::SampledImage(_)))
-            .count();
         let mut objects = objects.into_iter();
         let mut current = None;
         let mut constraints = 0;

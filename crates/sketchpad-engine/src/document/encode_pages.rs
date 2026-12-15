@@ -455,7 +455,7 @@ impl Document {
         {
             return Err("Multi-page edit contains unsupported additions".into());
         }
-        let mut out = self.encode_existing_source_state()?;
+        let mut out = self.encode_existing_source_state_with(&original)?;
         let rs = records(&out)?;
         let source_headers: Vec<_> = document_record_indices(&rs)
             .into_iter()
@@ -1792,6 +1792,9 @@ impl Document {
     }
     fn encode_existing_source_state(&self) -> Result<Vec<u8>, String> {
         let original = Self::from_bytes(&self.original, None)?;
+        self.encode_existing_source_state_with(&original)
+    }
+    fn encode_existing_source_state_with(&self, original: &Document) -> Result<Vec<u8>, String> {
         if self.source_count > self.objects.len()
             || original.objects.len() != self.source_count
             || original.page_count != self.page_count
