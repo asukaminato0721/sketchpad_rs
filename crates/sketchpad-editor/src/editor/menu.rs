@@ -979,6 +979,17 @@ impl Editor {
                         self.show_symbol_palette = !self.show_symbol_palette;
                         ui.close();
                     }
+                    if ui
+                        .button(tr(if self.show_script_view {
+                            "Hide Script View"
+                        } else {
+                            "Show Script View"
+                        }))
+                        .clicked()
+                    {
+                        self.show_script_view = !self.show_script_view;
+                        ui.close();
+                    }
                     if ui.button(tr("Fit Sketch")).clicked() {
                         self.fit();
                         ui.close();

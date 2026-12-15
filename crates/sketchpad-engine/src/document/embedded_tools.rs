@@ -16,6 +16,90 @@ pub struct EmbeddedToolSummary {
     pub complete: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedToolScriptStep {
+    pub local_id: usize,
+    pub description: String,
+    pub label: Option<String>,
+    pub parents: Vec<usize>,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedToolScript {
+    pub name: String,
+    pub givens: Vec<EmbeddedToolScriptStep>,
+    pub steps: Vec<EmbeddedToolScriptStep>,
+}
+
+fn script_input_kind_name(kind: Option<EmbeddedToolInputKind>) -> &'static str {
+    match kind {
+        Some(EmbeddedToolInputKind::Point) => "Point",
+        Some(EmbeddedToolInputKind::Path) => "Path",
+        Some(EmbeddedToolInputKind::Segment) => "Segment",
+        Some(EmbeddedToolInputKind::SegmentDistance) => "Segment Distance",
+        Some(EmbeddedToolInputKind::Polygon) => "Polygon",
+        Some(EmbeddedToolInputKind::CoordinateSystem) => "Coordinate System",
+        Some(EmbeddedToolInputKind::Numeric) => "Numeric Value",
+        Some(EmbeddedToolInputKind::Distance) => "Distance",
+        Some(EmbeddedToolInputKind::Function) => "Function",
+        Some(EmbeddedToolInputKind::ScalarParameter) => "Parameter",
+        Some(EmbeddedToolInputKind::DistanceParameter) => "Distance Parameter",
+        Some(EmbeddedToolInputKind::AngleParameter) => "Angle Parameter",
+        Some(EmbeddedToolInputKind::Preimage) => "Geometric Object",
+        None => "Object",
+    }
+}
+
+fn script_step_kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Free(_) => "Free Point",
+        Kind::PointOnSegment(_, _) => "Point on Segment",
+        Kind::PointOnRay(_, _) => "Point on Ray",
+        Kind::PointOnLine(_, _) => "Point on Line",
+        Kind::PointOnCircle(_, _, _) => "Point on Circle",
+        Kind::PointOnArc(_, _) => "Point on Arc",
+        Kind::PointOnPolygon(_, _, _) => "Point on Polygon",
+        Kind::PointOnCurve(..) => "Point on Curve",
+        Kind::PointOnSector(..) => "Point on Sector",
+        Kind::PointOnCircularSegment(..) => "Point on Arc Segment",
+        Kind::Midpoint(_, _) | Kind::SegmentMidpoint(_) => "Midpoint",
+        Kind::Intersection(_, _) => "Intersection",
+        Kind::LineCircleIntersection(_, _, _) => "Line-Circle Intersection",
+        Kind::CircleCircleIntersection(_, _, _) => "Circle-Circle Intersection",
+        Kind::Segment(_, _) => "Segment",
+        Kind::Ray(_, _) => "Ray",
+        Kind::Line(_, _) => "Line",
+        Kind::Parallel(_, _) => "Parallel Line",
+        Kind::Perpendicular(_, _) => "Perpendicular Line",
+        Kind::Bisector(_, _, _) => "Angle Bisector",
+        Kind::Circle(_, _) => "Circle",
+        Kind::CircleBySegment(_, _) => "Circle by Center + Radius",
+        Kind::ArcOnCircle(_, _, _) | Kind::ThreePointArc(_, _, _) => "Arc",
+        Kind::Polygon(_) => "Polygon Interior",
+        Kind::CircleInterior(_) => "Circle Interior",
+        Kind::SectorBoundary(..) => "Sector Interior",
+        Kind::CircularSegmentBoundary(..) => "Arc Segment Interior",
+        Kind::SegmentMarker { .. } => "Tick Mark",
+        Kind::SegmentArrow { .. } => "Segment Arrow",
+        Kind::AngleMarker(..) => "Angle Marker",
+        Kind::PlainText { .. } | Kind::ReferencedText { .. } => "Text Caption",
+        Kind::Parameter(_) => "Parameter",
+        Kind::Calculation(_)
+        | Kind::MeasuredCalculation(_, _)
+        | Kind::LengthPairCalculation(_, _, _)
+        | Kind::ParameterCalculation(_, _) => "Calculation",
+        Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) => "Function",
+        Kind::FunctionPlot(..) | Kind::ParametricPlot(..) => "Function Plot",
+        Kind::Locus(..) | Kind::ParameterLocus(..) => "Locus",
+        Kind::MappedPointIteration { .. } | Kind::IterationBinding(..) => "Iteration",
+        Kind::Image { .. } => "Picture",
+        _ if kind.transform_definition().is_some() => "Transformed Object",
+        _ if kind.is_action_button() => "Action Button",
+        _ => "Constructed Object",
+    }
+}
+
 pub(super) fn document_record_indices(records: &[Record]) -> Vec<usize> {
     let mut depth = 0usize;
     records
@@ -101,6 +185,58 @@ impl Document {
                 })
             })
             .collect()
+    }
+
+    /// Return a structured read-only script of an embedded custom tool:
+    /// ordered Givens followed by ordered construction Steps.
+    pub fn embedded_tool_script(&self, index: usize) -> Result<EmbeddedToolScript, String> {
+        let summaries = self.embedded_tools()?;
+        let summary = summaries.get(index).ok_or("Unknown embedded tool")?;
+        let name = summary
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("Tool {}", index + 1));
+        let inputs = self.embedded_tool_inputs(index)?;
+        let prototype = self.embedded_tool_document(index)?;
+        let given_ids: std::collections::BTreeSet<usize> =
+            inputs.iter().map(|input| input.local_id).collect();
+        let label_for = |local_id: usize| -> Option<String> {
+            prototype
+                .objects()
+                .get(local_id.saturating_sub(1))
+                .and_then(|object| object.label.as_ref())
+                .and_then(|label| label.name_utf8().ok())
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        };
+        let givens = inputs
+            .iter()
+            .map(|input| EmbeddedToolScriptStep {
+                local_id: input.local_id,
+                description: script_input_kind_name(input.kind()).to_owned(),
+                label: label_for(input.local_id),
+                parents: Vec::new(),
+                hidden: false,
+            })
+            .collect();
+        let steps = prototype
+            .objects()
+            .iter()
+            .filter(|object| !object.deleted && !given_ids.contains(&object.id))
+            .map(|object| EmbeddedToolScriptStep {
+                local_id: object.id,
+                description: script_step_kind_name(&object.kind).to_owned(),
+                label: label_for(object.id),
+                parents: prototype.dependencies_of(object.id).unwrap_or_default(),
+                hidden: !object.visible,
+            })
+            .collect();
+        Ok(EmbeddedToolScript {
+            name,
+            givens,
+            steps,
+        })
     }
     /// Inspect preserved tool prototypes. Tool execution and editing are not
     /// implied by recognizing their canvas boundaries.

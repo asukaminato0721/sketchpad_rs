@@ -654,5 +654,16 @@
   "Symbols…": "符号…",
   "Greek": "希腊字母",
   "Geometry": "几何符号",
-  "Operators": "运算与关系"
+  "Operators": "运算与关系",
+  "Script View": "脚本视图",
+  "Show Script View": "显示脚本视图",
+  "Hide Script View": "隐藏脚本视图",
+  "View Script": "查看脚本",
+  "Tool": "工具",
+  "Givens": "前提条件",
+  "Steps": "操作步骤",
+  "Previous": "上一步",
+  "Next Step": "下一步",
+  "Reset": "重置",
+  "Apply All Steps": "应用所有现有步骤"
 }

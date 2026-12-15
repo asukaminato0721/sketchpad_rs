@@ -2,7 +2,8 @@ use super::i18n::tr;
 use super::{Editor, Tool};
 use crate::render::Viewport;
 use sketchpad_engine::document::{
-    Document, EmbeddedToolInput, EmbeddedToolInputKind, EmbeddedToolSummary, Kind, LineMode, Point,
+    Document, EmbeddedToolInput, EmbeddedToolInputKind, EmbeddedToolScript, EmbeddedToolSummary,
+    Kind, LineMode, Point,
 };
 use std::path::{Path, PathBuf};
 
@@ -139,6 +140,10 @@ impl Editor {
                             self.begin_custom_tool(ToolSource::Embedded(index));
                             ui.close();
                         }
+                        if ui.button(tr("View Script")).clicked() {
+                            self.open_script_view(ToolSource::Embedded(index));
+                            ui.close();
+                        }
                     });
                 }
             }
@@ -192,8 +197,24 @@ impl Editor {
                         self.begin_custom_tool(source);
                         ui.close();
                     }
+                    if ui.button(tr("View Script")).clicked() {
+                        self.open_script_view(source);
+                        ui.close();
+                    }
                 });
             }
+        }
+        ui.separator();
+        if ui
+            .button(tr(if self.show_script_view {
+                "Hide Script View"
+            } else {
+                "Show Script View"
+            }))
+            .clicked()
+        {
+            self.show_script_view = !self.show_script_view;
+            ui.close();
         }
         ui.separator();
         if ui.button(tr("Choose Tool Folder…")).clicked() {
@@ -258,6 +279,198 @@ impl Editor {
                 false
             }
         }
+    }
+
+    pub(super) fn open_script_view(&mut self, source: ToolSource) {
+        self.script_view_tool = Some(source);
+        self.script_step_cursor = 0;
+        self.show_script_view = true;
+    }
+
+    pub(super) fn available_tool_entries(&self) -> Vec<(ToolSource, String)> {
+        let mut entries = Vec::new();
+        if let Ok(tools) = self.doc.embedded_tools() {
+            for (index, tool) in tools.iter().enumerate() {
+                entries.push((ToolSource::Embedded(index), tool_name(index, tool)));
+            }
+        }
+        if let Some(folder) = &self.tool_folder {
+            for (doc_idx, doc) in folder.documents.iter().enumerate() {
+                let file_name = doc
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("tool");
+                for (tool_idx, tool) in doc.tools.iter().enumerate() {
+                    entries.push((
+                        ToolSource::Folder {
+                            document: doc_idx,
+                            tool: tool_idx,
+                        },
+                        format!("{} — {file_name}", tool_name(tool_idx, tool)),
+                    ));
+                }
+            }
+        }
+        entries
+    }
+
+    pub(super) fn script_for_source(&self, source: ToolSource) -> Result<EmbeddedToolScript, String> {
+        match source {
+            ToolSource::Embedded(index) => self.doc.embedded_tool_script(index),
+            ToolSource::Folder { document, tool } => {
+                let entry = self
+                    .tool_folder
+                    .as_ref()
+                    .and_then(|folder| folder.documents.get(document))
+                    .ok_or("Tool folder entry no longer exists")?;
+                entry.document.embedded_tool_script(tool)
+            }
+        }
+    }
+
+    pub(super) fn script_view_ui(&mut self, root: &mut egui::Ui) {
+        if !self.show_script_view {
+            return;
+        }
+        let entries = self.available_tool_entries();
+        if self
+            .script_view_tool
+            .is_none_or(|src| !entries.iter().any(|(entry, _)| *entry == src))
+        {
+            self.script_view_tool = entries.first().map(|(src, _)| *src);
+            self.script_step_cursor = 0;
+        }
+        let mut open = true;
+        egui::Window::new(tr("Script View"))
+            .id(egui::Id::new("Script View"))
+            .default_pos(egui::pos2(260., 95.))
+            .default_width(360.)
+            .default_height(420.)
+            .open(&mut open)
+            .show(root.ctx(), |ui| {
+                if entries.is_empty() {
+                    ui.label(tr("No custom tools in this document"));
+                    return;
+                }
+                let selected_source = self.script_view_tool.unwrap_or(entries[0].0);
+                let selected_label = entries
+                    .iter()
+                    .find(|(src, _)| *src == selected_source)
+                    .map_or("", |(_, name)| name.as_str());
+                egui::ComboBox::from_label(tr("Tool"))
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for (src, label) in &entries {
+                            if ui
+                                .selectable_label(*src == selected_source, label)
+                                .clicked()
+                            {
+                                self.script_view_tool = Some(*src);
+                                self.script_step_cursor = 0;
+                            }
+                        }
+                    });
+                ui.separator();
+                match self.script_for_source(selected_source) {
+                    Ok(script) => {
+                        let total_steps = script.steps.len();
+                        let cursor = self.script_step_cursor.min(total_steps);
+                        self.script_step_cursor = cursor;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(cursor > 0, egui::Button::new(tr("Previous")))
+                                .clicked()
+                            {
+                                self.script_step_cursor = cursor.saturating_sub(1);
+                            }
+                            if ui
+                                .add_enabled(
+                                    cursor < total_steps,
+                                    egui::Button::new(tr("Next Step")),
+                                )
+                                .clicked()
+                            {
+                                self.script_step_cursor = (cursor + 1).min(total_steps);
+                            }
+                            if ui.button(tr("Reset")).clicked() {
+                                self.script_step_cursor = 0;
+                            }
+                            ui.label(format!("{cursor} / {total_steps}"));
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Choose Inputs by Clicking")).clicked() {
+                                self.begin_custom_tool(selected_source);
+                            }
+                            if ui.button(tr("Apply All Steps")).clicked() {
+                                self.invoke_selected_tool(selected_source);
+                                self.script_step_cursor = total_steps;
+                            }
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            ui.strong(tr("Givens"));
+                            for (index, given) in script.givens.iter().enumerate() {
+                                let label = given
+                                    .label
+                                    .as_deref()
+                                    .map(|name| format!(" \"{name}\""))
+                                    .unwrap_or_default();
+                                ui.label(format!(
+                                    "{}. {} (#{}{label})",
+                                    index + 1,
+                                    tr(&given.description),
+                                    given.local_id
+                                ));
+                            }
+                            ui.add_space(6.);
+                            ui.strong(tr("Steps"));
+                            for (index, step) in script.steps.iter().enumerate() {
+                                let label = step
+                                    .label
+                                    .as_deref()
+                                    .map(|name| format!(" \"{name}\""))
+                                    .unwrap_or_default();
+                                let parents = if step.parents.is_empty() {
+                                    String::new()
+                                } else {
+                                    let refs = step
+                                        .parents
+                                        .iter()
+                                        .map(|p| format!("#{p}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    format!(" ← {refs}")
+                                };
+                                let hidden = if step.hidden { " [Hidden]" } else { "" };
+                                let line = format!(
+                                    "{}. {} (#{}{label}){parents}{hidden}",
+                                    index + 1,
+                                    tr(&step.description),
+                                    step.local_id
+                                );
+                                let is_current = cursor > 0 && index + 1 == cursor;
+                                let is_done = index < cursor;
+                                let text = if is_current {
+                                    egui::RichText::new(line)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(20, 85, 190))
+                                } else if is_done {
+                                    egui::RichText::new(line)
+                                        .color(egui::Color32::from_gray(95))
+                                } else {
+                                    egui::RichText::new(line)
+                                };
+                                ui.label(text);
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        ui.colored_label(egui::Color32::DARK_RED, error);
+                    }
+                }
+            });
+        self.show_script_view = open;
     }
 
     pub(super) fn custom_tool_dialog_ui(&mut self, root: &mut egui::Ui) {
@@ -751,5 +964,30 @@ mod tests {
         assert!(editor.doc.objects().is_empty());
 
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn embedded_tool_script_lists_givens_and_ordered_steps() {
+        let mut doc = Document::new();
+        let a = doc.add(Kind::Free(Point { x: 0., y: 0. }));
+        let b = doc.add(Kind::Free(Point { x: 60., y: 0. }));
+        let seg = doc.add(Kind::Segment(a, b));
+        let circle = doc.add(Kind::Circle(a, b));
+        doc.selected = BTreeSet::from([a, b, seg, circle]);
+        doc.create_embedded_tool("Segment & Circle").unwrap();
+
+        let editor = Editor::new(doc);
+        let script = editor
+            .script_for_source(ToolSource::Embedded(0))
+            .expect("script");
+        assert_eq!(script.name, "Segment & Circle");
+        assert_eq!(script.givens.len(), 2);
+        assert_eq!(script.givens[0].description, "Point");
+        assert_eq!(script.givens[1].description, "Point");
+        assert_eq!(script.steps.len(), 2);
+        assert_eq!(script.steps[0].description, "Segment");
+        assert_eq!(script.steps[1].description, "Circle");
+        assert_eq!(script.steps[0].parents.len(), 2);
+        assert_eq!(script.steps[1].parents.len(), 2);
     }
 }

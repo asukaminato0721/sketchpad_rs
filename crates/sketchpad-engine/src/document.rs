@@ -106,7 +106,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub use custom_transform_metadata::CustomTransformDefinition;
-pub use embedded_tools::EmbeddedToolSummary;
+pub use embedded_tools::{EmbeddedToolScript, EmbeddedToolScriptStep, EmbeddedToolSummary};
 pub use records::{Record, records};
 pub use tool_inputs::{EmbeddedToolInput, EmbeddedToolInputKind};
 pub use tool_matching::{ToolMatch, ToolMatches};
