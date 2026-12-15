@@ -63,13 +63,27 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PolygonToolMode {
+    InteriorOnly,
+    InteriorAndEdges,
+    EdgesOnly,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Select,
+    RotateArrow,
+    DilateArrow,
     Point,
     Segment,
+    Ray,
+    Line,
     Circle,
+    Polygon(PolygonToolMode),
     Text,
+    Marker,
+    Info,
     Custom(custom_tools::ToolSource),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +293,10 @@ struct Editor {
     image_textures: HashMap<usize, egui::TextureHandle>,
     tool: Tool,
     pending: Option<usize>,
+    polygon_vertices: Vec<usize>,
+    marker_angle_points: Vec<usize>,
+    arrow_drag_anchor: Option<(Point, Point)>,
+    next_label_index: usize,
     selection_order: Vec<usize>,
     marked_center: Option<usize>,
     marked_mirror: Option<usize>,
@@ -388,6 +406,9 @@ impl Editor {
             .collect();
         self.reset_custom_tool_after_history();
         self.pending = None;
+        self.polygon_vertices.clear();
+        self.marker_angle_points.clear();
+        self.arrow_drag_anchor = None;
         self.inspected = None;
         self.image_textures.clear();
     }
@@ -410,6 +431,10 @@ impl Editor {
             image_textures: HashMap::new(),
             tool: Tool::Select,
             pending: None,
+            polygon_vertices: Vec::new(),
+            marker_angle_points: Vec::new(),
+            arrow_drag_anchor: None,
+            next_label_index: 0,
             selection_order: Vec::new(),
             marked_center: None,
             marked_mirror: None,

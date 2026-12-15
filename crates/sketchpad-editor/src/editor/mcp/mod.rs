@@ -263,10 +263,17 @@ impl Editor {
     fn mcp_state(&self) -> Value {
         let (tool, custom_tool) = match self.tool {
             Tool::Select => ("select", None),
+            Tool::RotateArrow => ("rotate_arrow", None),
+            Tool::DilateArrow => ("dilate_arrow", None),
             Tool::Point => ("point", None),
             Tool::Segment => ("segment", None),
+            Tool::Ray => ("ray", None),
+            Tool::Line => ("line", None),
             Tool::Circle => ("circle", None),
+            Tool::Polygon(_) => ("polygon", None),
             Tool::Text => ("text", None),
+            Tool::Marker => ("marker", None),
+            Tool::Info => ("info", None),
             Tool::Custom(source) => ("custom", Some(format!("{source:?}"))),
         };
         json!({

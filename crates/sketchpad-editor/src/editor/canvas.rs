@@ -26,36 +26,66 @@ impl Editor {
                     }
                 }
                 if response.drag_started()
-                    && self.tool == Tool::Select
+                    && matches!(
+                        self.tool,
+                        Tool::Select | Tool::RotateArrow | Tool::DilateArrow | Tool::Marker
+                    )
                     && let Some(p) = ui.input(|i| i.pointer.press_origin())
                     && let Some(id) = self.hit(&vp, p)
                     && self.doc.objects()[id - 1].arrow_selectable
-                    && (self.doc.objects()[id - 1].measurement_anchor.is_some()
-                        || matches!(
+                    && (if self.tool == Tool::Marker {
+                        matches!(
                             self.doc.objects()[id - 1].kind,
-                            Kind::Free(_)
-                                | Kind::GraphVerticalUnit(_, _)
-                                | Kind::Image { .. }
-                                | Kind::PlainText { .. }
-                                | Kind::ReferencedText { .. }
-                                | Kind::Parameter(_)
-                                | Kind::Calculation(_)
-                                | Kind::MeasuredCalculation(_, _)
-                                | Kind::LengthPairCalculation(_, _, _)
-                                | Kind::ParameterCalculation(_, _)
-                                | Kind::ValueTable(_, _)
-                                | Kind::ValueTablePair(_, _, _)
-                                | Kind::DataTable(_, _)
-                                | Kind::PointOnSegment(_, _)
-                                | Kind::PointOnRay(_, _)
-                                | Kind::PointOnLine(_, _)
-                                | Kind::PointOnCircle(_, _, _)
-                                | Kind::PointOnArc(_, _)
-                                | Kind::PointOnCurve(..)
-                                | Kind::PointOnSector(..)
-                                | Kind::PointOnCircularSegment(..)
-                        ))
+                            Kind::SegmentMarker { .. } | Kind::SegmentArrow { .. }
+                        )
+                    } else if matches!(self.tool, Tool::RotateArrow | Tool::DilateArrow) {
+                        matches!(self.doc.objects()[id - 1].kind, Kind::Free(_))
+                    } else {
+                        self.doc.objects()[id - 1].measurement_anchor.is_some()
+                            || matches!(
+                                self.doc.objects()[id - 1].kind,
+                                Kind::Free(_)
+                                    | Kind::GraphVerticalUnit(_, _)
+                                    | Kind::Image { .. }
+                                    | Kind::PlainText { .. }
+                                    | Kind::ReferencedText { .. }
+                                    | Kind::Parameter(_)
+                                    | Kind::Calculation(_)
+                                    | Kind::MeasuredCalculation(_, _)
+                                    | Kind::LengthPairCalculation(_, _, _)
+                                    | Kind::ParameterCalculation(_, _)
+                                    | Kind::ValueTable(_, _)
+                                    | Kind::ValueTablePair(_, _, _)
+                                    | Kind::DataTable(_, _)
+                                    | Kind::PointOnSegment(_, _)
+                                    | Kind::PointOnRay(_, _)
+                                    | Kind::PointOnLine(_, _)
+                                    | Kind::PointOnCircle(_, _, _)
+                                    | Kind::PointOnArc(_, _)
+                                    | Kind::PointOnPolygon(_, _, _)
+                                    | Kind::PointOnCurve(..)
+                                    | Kind::PointOnSector(..)
+                                    | Kind::PointOnCircularSegment(..)
+                                    | Kind::SegmentMarker { .. }
+                                    | Kind::SegmentArrow { .. }
+                            )
+                    })
                 {
+                    if matches!(self.tool, Tool::RotateArrow | Tool::DilateArrow) {
+                        let Some(center_id) = self.marked_center else {
+                            self.status =
+                                "Mark a center point first (Transform > Mark Center)".into();
+                            return;
+                        };
+                        let (Some(center_pos), Some(point_pos)) =
+                            (self.doc.position(center_id), self.doc.position(id))
+                        else {
+                            return;
+                        };
+                        self.arrow_drag_anchor = Some((center_pos, point_pos));
+                    } else {
+                        self.arrow_drag_anchor = None;
+                    }
                     self.drag_offset = if let Some((x, y)) =
                         self.doc.objects()[id - 1].measurement_anchor
                     {
@@ -146,6 +176,35 @@ impl Editor {
                         if let Err(error) = self.doc.move_number(id, anchor) {
                             self.status = error;
                         }
+                    } else if matches!(
+                        self.doc.objects()[id - 1].kind,
+                        Kind::SegmentMarker { .. } | Kind::SegmentArrow { .. }
+                    ) {
+                        self.doc.move_segment_marker(id, vp.world(p));
+                    } else if let Some((center_pos, start_pos)) = self.arrow_drag_anchor {
+                        let pointer = vp.world(p);
+                        let dx0 = start_pos.x - center_pos.x;
+                        let dy0 = start_pos.y - center_pos.y;
+                        let r0 = dx0.hypot(dy0);
+                        let dx = pointer.x - center_pos.x;
+                        let dy = pointer.y - center_pos.y;
+                        let r = dx.hypot(dy);
+                        if r0 > 1e-6 && r > 1e-6 {
+                            let next = if self.tool == Tool::RotateArrow {
+                                let angle = dy.atan2(dx);
+                                Point {
+                                    x: center_pos.x + r0 * angle.cos(),
+                                    y: center_pos.y + r0 * angle.sin(),
+                                }
+                            } else {
+                                let scale = r / r0;
+                                Point {
+                                    x: center_pos.x + dx0 * scale,
+                                    y: center_pos.y + dy0 * scale,
+                                }
+                            };
+                            self.doc.move_point(id, next);
+                        }
                     } else {
                         self.doc.move_point(id, vp.world(p));
                     }
@@ -153,6 +212,7 @@ impl Editor {
                 }
                 if response.drag_stopped() {
                     self.dragging = None;
+                    self.arrow_drag_anchor = None;
                 }
                 if response.clicked()
                     && let Some(p) = response.interact_pointer_pos()
@@ -163,6 +223,10 @@ impl Editor {
                 if response.double_clicked()
                     && let Some(p) = response.interact_pointer_pos()
                 {
+                    if matches!(self.tool, Tool::Polygon(_)) {
+                        self.finish_polygon_tool();
+                        return;
+                    }
                     let hit = self
                         .hit(&vp, p)
                         .filter(|id| self.doc.objects()[*id - 1].arrow_selectable);
@@ -692,6 +756,68 @@ impl Editor {
                     if style.as_ref().is_some_and(|style| style.bold) {
                         ui.painter()
                             .galley(rect.min + egui::vec2(0.7, 0.), galley, color);
+                    }
+                }
+                if let Some(hover) = response.hover_pos() {
+                    let preview_stroke =
+                        egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(30, 110, 210, 180));
+                    if let Some(first) = self.pending
+                        && let Some(start_world) = doc.position(first)
+                    {
+                        let start = vp.screen(start_world);
+                        match self.tool {
+                            Tool::Segment => {
+                                ui.painter().line_segment([start, hover], preview_stroke);
+                            }
+                            Tool::Ray => {
+                                let d = hover - start;
+                                let len = d.length();
+                                if len > 1. {
+                                    let far = start + d * (vp.rect.size().length() / len);
+                                    ui.painter().line_segment([start, far], preview_stroke);
+                                }
+                            }
+                            Tool::Line => {
+                                let d = hover - start;
+                                let len = d.length();
+                                if len > 1. {
+                                    let span = vp.rect.size().length() / len;
+                                    ui.painter()
+                                        .line_segment([start - d * span, start + d * span], preview_stroke);
+                                }
+                            }
+                            Tool::Circle => {
+                                ui.painter().circle_stroke(
+                                    start,
+                                    start.distance(hover),
+                                    preview_stroke,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    if matches!(self.tool, Tool::Polygon(_)) && !self.polygon_vertices.is_empty() {
+                        let screen_pts: Vec<_> = self
+                            .polygon_vertices
+                            .iter()
+                            .filter_map(|&id| doc.position(id).map(|pt| vp.screen(pt)))
+                            .collect();
+                        for pair in screen_pts.windows(2) {
+                            ui.painter().line_segment([pair[0], pair[1]], preview_stroke);
+                        }
+                        if let Some(&last) = screen_pts.last() {
+                            ui.painter().line_segment([last, hover], preview_stroke);
+                        }
+                        if let Some(&first) = screen_pts.first() {
+                            ui.painter().circle_stroke(first, 6., preview_stroke);
+                        }
+                    }
+                    if self.tool == Tool::Marker && !self.marker_angle_points.is_empty() {
+                        for &id in &self.marker_angle_points {
+                            if let Some(pt) = doc.position(id) {
+                                ui.painter().circle_stroke(vp.screen(pt), 6., preview_stroke);
+                            }
+                        }
                     }
                 }
                 if matches!(self.tool, Tool::Custom(_)) {

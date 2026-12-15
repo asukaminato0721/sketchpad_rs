@@ -31,8 +31,15 @@ fn polyline_distance(points: &[Point], v: &Viewport, p: egui::Pos2) -> Option<f3
 }
 
 impl Editor {
+    fn uses_selection_magnetism(&self) -> bool {
+        matches!(
+            self.tool,
+            Tool::Select | Tool::RotateArrow | Tool::DilateArrow | Tool::Info
+        )
+    }
+
     fn point_hit_radius(&self) -> f32 {
-        if self.tool != Tool::Select {
+        if !self.uses_selection_magnetism() {
             return 11.;
         }
         match self.preferences.selection_magnetism {
@@ -43,7 +50,7 @@ impl Editor {
     }
 
     fn geometry_hit_radius(&self) -> f32 {
-        if self.tool != Tool::Select {
+        if !self.uses_selection_magnetism() {
             return 7.;
         }
         match self.preferences.selection_magnetism {
