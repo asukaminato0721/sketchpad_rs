@@ -2,9 +2,9 @@
 
 mod replay;
 
-use sketchpad_rs::document::{Document, EditRestriction, Kind, Record, records};
 #[cfg(feature = "desktop")]
 use sketchpad_rs::document::Point;
+use sketchpad_rs::document::{Document, EditRestriction, Kind, Record, records};
 #[cfg(feature = "desktop")]
 use sketchpad_rs::render::{Viewport, svg_page};
 use std::{
@@ -403,7 +403,6 @@ fn demo(path: &str, steps: usize) -> Result<(), String> {
     println!("{path}: wrote {} objects", document.objects().len());
     Ok(())
 }
-
 
 #[cfg(feature = "desktop")]
 fn svg(input: &str, output: &str) -> Result<(), String> {

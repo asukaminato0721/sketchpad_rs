@@ -18,8 +18,14 @@ impl Editor {
                 egui::ComboBox::from_label(tr("Page"))
                     .selected_text(tr(format!("Page {}", selected_page + 1)))
                     .show_ui(ui, |ui| {
-                        for page in 0..self.doc.page_count {
-                            let label = self.doc.page_names[page].as_ref().map_or_else(
+                        for (page, page_name) in self
+                            .doc
+                            .page_names
+                            .iter()
+                            .enumerate()
+                            .take(self.doc.page_count)
+                        {
+                            let label = page_name.as_ref().map_or_else(
                                 || format!("Page {}", page + 1),
                                 |name| format!("Page {}: {name}", page + 1),
                             );

@@ -270,7 +270,9 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
 fn template(kind: ValueEquationKind) -> &'static [u8] {
     match kind {
         ValueEquationKind::PointValue => {
-            include_bytes!("../../../assets/native_templates/value_equation_point_value_original.gsp")
+            include_bytes!(
+                "../../../assets/native_templates/value_equation_point_value_original.gsp"
+            )
         }
         ValueEquationKind::LineEquation => {
             include_bytes!("../../../assets/native_templates/value_equation_line_original.gsp")

@@ -275,7 +275,10 @@ impl SampledMappedEvaluator {
             doc.objects[d.path - 1].page,
             d.output,
         ) {
-            Some(PathGeometry::Curve(Box::new(doc.clone_for_evaluation()), d.path))
+            Some(PathGeometry::Curve(
+                Box::new(doc.clone_for_evaluation()),
+                d.path,
+            ))
         } else {
             doc.arc_geometry(d.path)
                 .map(|(c, r, a, s, y)| PathGeometry::Arc(c, r, a, s, y))

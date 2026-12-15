@@ -164,7 +164,9 @@ fn new_roundtrip_and_dependencies() {
 #[test]
 fn malformed_zero_references_and_oversized_table_rows_do_not_panic() {
     // Crafted document with zero object references across multiple codes.
-    for code in [15u16, 41, 42, 43, 44, 46, 48, 50, 51, 62, 65, 66, 67, 72, 79, 86, 91, 94, 95, 123] {
+    for code in [
+        15u16, 41, 42, 43, 44, 46, 48, 50, 51, 62, 65, 66, 67, 72, 79, 86, 91, 94, 95, 123,
+    ] {
         let mut bytes = b"GSP4".to_vec();
         put_record(&mut bytes, 0x03e8, &[0; 28]);
         let mut header = [0u8; 28];

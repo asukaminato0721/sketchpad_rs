@@ -120,15 +120,11 @@ pub fn records_from_typed(b: &[u8], start: usize) -> Result<Vec<Record>, FormatE
             return Err(FormatError::TruncatedHeader { offset: i });
         }
         let n = u32_at(b, i) as usize;
-        let end = (i + 8)
-            .checked_add(n)
-            .ok_or(FormatError::LengthOverflow)?;
+        let end = (i + 8).checked_add(n).ok_or(FormatError::LengthOverflow)?;
         if end > b.len() {
             return Err(FormatError::TruncatedPayload { offset: i });
         }
-        let aligned_end = end
-            .checked_add(n % 2)
-            .ok_or(FormatError::LengthOverflow)?;
+        let aligned_end = end.checked_add(n % 2).ok_or(FormatError::LengthOverflow)?;
         if aligned_end > b.len() {
             return Err(FormatError::MissingPadding);
         }
@@ -328,7 +324,10 @@ mod tests {
         assert_eq!(try_u32_at(&bytes, usize::MAX), None);
         let mut reader = ByteReader::new(&bytes[3..]);
         assert_eq!(reader.read_u32(), Some(0x1234_5678));
-        assert_eq!(reader.read_f64().map(f64::to_bits), Some((-0.0f64).to_bits()));
+        assert_eq!(
+            reader.read_f64().map(f64::to_bits),
+            Some((-0.0f64).to_bits())
+        );
         assert_eq!(reader.remaining(), 0);
         assert_eq!(reader.read_u16(), None);
     }

@@ -750,7 +750,8 @@ impl ImageFile {
         polygon: u32,
         dimensions: (u32, u32),
     ) -> Result<Vec<u8>, String> {
-        let template = include_bytes!("../../../assets/native_templates/image_original_cropped.gsp");
+        let template =
+            include_bytes!("../../../assets/native_templates/image_original_cropped.gsp");
         let records = records(template)?;
         let group = records
             .windows(4)

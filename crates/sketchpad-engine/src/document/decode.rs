@@ -84,7 +84,9 @@ fn transformed_image_png(
         if current == 0 || current >= limit {
             return None;
         }
-        let object = current.checked_sub(1).and_then(|index| objects.get(index))?;
+        let object = current
+            .checked_sub(1)
+            .and_then(|index| objects.get(index))?;
         if object.deleted || object.page != page {
             return None;
         }
@@ -1438,12 +1440,18 @@ impl Document {
                         if objects
                             .get(start - 1)
                             .is_some_and(|o| is_point_kind(&o.kind))
-                            && end.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind)) =>
+                            && end
+                                .checked_sub(1)
+                                .and_then(|index| objects.get(index))
+                                .is_some_and(|o| is_point_kind(&o.kind)) =>
                     {
                         Kind::GraphAxis(start, end, axis)
                     }
                     GraphObject::CircleAxis { circle, axis }
-                        if circle.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_circle()) =>
+                        if circle
+                            .checked_sub(1)
+                            .and_then(|index| objects.get(index))
+                            .is_some_and(|o| o.kind.is_circle()) =>
                     {
                         Kind::CircleAxis(circle, axis)
                     }
@@ -1464,9 +1472,12 @@ impl Document {
                         x_axis,
                         step,
                         independent,
-                    } if x_axis.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
-                        matches!(o.kind, Kind::DistanceAxis(_, _, 1 | 0x1_0001))
-                    }) =>
+                    } if x_axis
+                        .checked_sub(1)
+                        .and_then(|index| objects.get(index))
+                        .is_some_and(|o| {
+                            matches!(o.kind, Kind::DistanceAxis(_, _, 1 | 0x1_0001))
+                        }) =>
                     {
                         Kind::DistanceVerticalUnit(x_axis, step, independent)
                     }
@@ -1475,25 +1486,35 @@ impl Document {
                         y_axis,
                         form,
                         dotted,
-                    } if (x_axis.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
-                        matches!(o.kind, Kind::GraphAxis(_, _, 1 | 0x1_0001))
-                    }) && y_axis.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
-                        matches!(o.kind, Kind::GraphAxis(_, _, 0 | 0x1_0000))
-                    })) || matches!(
-                        (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
-                        (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::CircleAxis(a, 1 | 0x1_0001), .. }, .. }),
-                         Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::CircleAxis(b, 0 | 0x1_0000), .. }, .. })) if a == b
-                    ) || matches!(
-                        (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
-                        (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(a, _, 1 | 0x1_0001), .. }, .. }),
-                         Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(b, _, 0 | 0x1_0000), .. }, .. })) if a == b
-                    ) || matches!(
-                        (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
-                        (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(origin, _, 1 | 0x1_0001), .. }, .. }),
-                         Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::GraphAxis(y_origin, unit, 0 | 0x1_0000), .. }, .. }))
-                            if origin == y_origin && unit.checked_sub(1).and_then(|index| objects.get(index))
-                                .is_some_and(|o| matches!(o.kind, Kind::DistanceVerticalUnit(host, _, _) if host == x_axis))
-                    ) =>
+                    } if (x_axis
+                        .checked_sub(1)
+                        .and_then(|index| objects.get(index))
+                        .is_some_and(|o| {
+                            matches!(o.kind, Kind::GraphAxis(_, _, 1 | 0x1_0001))
+                        })
+                        && y_axis
+                            .checked_sub(1)
+                            .and_then(|index| objects.get(index))
+                            .is_some_and(|o| {
+                                matches!(o.kind, Kind::GraphAxis(_, _, 0 | 0x1_0000))
+                            }))
+                        || matches!(
+                            (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
+                            (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::CircleAxis(a, 1 | 0x1_0001), .. }, .. }),
+                             Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::CircleAxis(b, 0 | 0x1_0000), .. }, .. })) if a == b
+                        )
+                        || matches!(
+                            (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
+                            (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(a, _, 1 | 0x1_0001), .. }, .. }),
+                             Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(b, _, 0 | 0x1_0000), .. }, .. })) if a == b
+                        )
+                        || matches!(
+                            (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
+                            (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(origin, _, 1 | 0x1_0001), .. }, .. }),
+                             Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::GraphAxis(y_origin, unit, 0 | 0x1_0000), .. }, .. }))
+                                if origin == y_origin && unit.checked_sub(1).and_then(|index| objects.get(index))
+                                    .is_some_and(|o| matches!(o.kind, Kind::DistanceVerticalUnit(host, _, _) if host == x_axis))
+                        ) =>
                     {
                         grid_dotted[page] = dotted;
                         grid_form[page] = form;

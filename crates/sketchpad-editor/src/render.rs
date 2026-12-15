@@ -1,9 +1,9 @@
+#[path = "gpu_render.rs"]
+mod gpu_render;
 #[path = "math_text.rs"]
 pub(crate) mod math_text;
 #[path = "editor/system_fonts.rs"]
 pub(crate) mod system_fonts;
-#[path = "gpu_render.rs"]
-mod gpu_render;
 #[path = "table_layout.rs"]
 pub(crate) mod table_layout;
 
@@ -167,9 +167,7 @@ pub fn action_button_rect(vp: &Viewport, anchor: (i16, i16), label: &str) -> Rec
         .sum();
     Rect::from_min_size(min, egui::vec2((text_width + 10.).max(24.), 20.))
 }
-pub use crate::number_display::{
-    display_parameter_indices, number_lines, number_lines_for_object,
-};
+pub use crate::number_display::{display_parameter_indices, number_lines, number_lines_for_object};
 
 fn number_rect(vp: &Viewport, anchor: (i16, i16), lines: &[String]) -> Rect {
     let width = lines
@@ -2192,4 +2190,3 @@ impl TraceSample {
         }
     }
 }
-

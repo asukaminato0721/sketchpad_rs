@@ -183,8 +183,11 @@ impl Mesh {
         }
         for i in 0..SEGMENTS {
             let next = (i + 1) % SEGMENTS;
-            self.indices
-                .extend_from_slice(&[center_idx, center_idx + 1 + i, center_idx + 1 + next]);
+            self.indices.extend_from_slice(&[
+                center_idx,
+                center_idx + 1 + i,
+                center_idx + 1 + next,
+            ]);
         }
     }
     fn polygon(&mut self, points: &[Pos2], fill: [f32; 4]) {

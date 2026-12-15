@@ -246,8 +246,10 @@ fn curve_styles_svg_preserves_stroke_width_color_and_pattern() {
     for (name, bytes, pattern) in [
         (
             "function",
-            include_bytes!("../../../../../tests/fixtures/curve_style_function_native_verified.gsp")
-                .as_slice(),
+            include_bytes!(
+                "../../../../../tests/fixtures/curve_style_function_native_verified.gsp"
+            )
+            .as_slice(),
             LinePattern::Dashed,
         ),
         (

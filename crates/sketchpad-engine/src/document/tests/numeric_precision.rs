@@ -103,7 +103,8 @@ fn native_scientific_captions_preserve_boundary_rounding_units_and_labels() {
         assert!(!doc.partial_view);
         assert_eq!(doc.encode().unwrap(), bytes);
         for (index, caption) in captions.iter().enumerate() {
-            let (_, lines) = crate::number_display::number_lines_for_object(&doc, index + 1).unwrap();
+            let (_, lines) =
+                crate::number_display::number_lines_for_object(&doc, index + 1).unwrap();
             assert!(lines[0].ends_with(caption), "{}", lines[0]);
         }
     }

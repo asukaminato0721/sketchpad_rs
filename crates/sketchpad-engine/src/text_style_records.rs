@@ -1,10 +1,13 @@
 //! Bounded inspection and rewriting of the original application's free-text
 //! font records. The writer accepts only the verified one-object Hello fixture.
 
-const HELLO: &[u8] = include_bytes!("../../../assets/native_templates/text_object_generated_Hello.gsp");
+const HELLO: &[u8] =
+    include_bytes!("../../../assets/native_templates/text_object_generated_Hello.gsp");
 const BOLD_OFF: &[u8] = include_bytes!("../../../assets/native_templates/text_style_bold_off.gsp");
-const ITALIC_ON: &[u8] = include_bytes!("../../../assets/native_templates/text_style_italic_on.gsp");
-const UNDERLINE_ON: &[u8] = include_bytes!("../../../assets/native_templates/text_style_underline_on.gsp");
+const ITALIC_ON: &[u8] =
+    include_bytes!("../../../assets/native_templates/text_style_italic_on.gsp");
+const UNDERLINE_ON: &[u8] =
+    include_bytes!("../../../assets/native_templates/text_style_underline_on.gsp");
 const LARGER: &[u8] = include_bytes!("../../../assets/native_templates/text_style_larger.gsp");
 const CJK_FONT: &[u8] = include_bytes!("../../../assets/native_templates/text_style_font_cjk.gsp");
 

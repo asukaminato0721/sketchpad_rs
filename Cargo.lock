@@ -2516,8 +2516,6 @@ dependencies = [
 name = "sketchpad-engine"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
- "egui",
  "encoding_rs",
  "image",
  "incremental",
@@ -2526,7 +2524,6 @@ dependencies = [
  "scoped-tls",
  "sketchpad-format",
  "sketchpad-ir",
- "wgpu",
 ]
 
 [[package]]

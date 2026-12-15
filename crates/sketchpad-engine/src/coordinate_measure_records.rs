@@ -332,7 +332,8 @@ pub fn encode_on_original_base(
     kind: CoordinateMeasureKind,
     references: &[u32],
 ) -> Result<Vec<u8>, String> {
-    let mut bytes = include_bytes!("../../../assets/native_templates/coordinate_measure_base.gsp").to_vec();
+    let mut bytes =
+        include_bytes!("../../../assets/native_templates/coordinate_measure_base.gsp").to_vec();
     if !bytes.starts_with(b"GSP4") {
         return Err("Invalid base document".into());
     }
