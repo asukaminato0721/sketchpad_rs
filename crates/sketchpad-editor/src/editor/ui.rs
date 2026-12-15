@@ -141,6 +141,11 @@ impl Editor {
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
                 self.begin_function_dialog(true, None);
             }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::Equals)) {
+                self.dialogs.calculation_edit_id = None;
+                self.dialogs.numeric_dialog_error = None;
+                self.dialogs.calculation_dialog = true;
+            }
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
                 self.pair(0);
             }

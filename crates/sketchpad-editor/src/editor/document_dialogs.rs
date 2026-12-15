@@ -14,50 +14,87 @@ impl Editor {
             let mut close = false;
             let mut selected_page = self.document_options_page;
             egui::Modal::new(egui::Id::new("document_options")).show(root.ctx(), |ui| {
+                ui.set_min_width(360.);
                 ui.heading(tr("Document Options"));
-                egui::ComboBox::from_label(tr("Page"))
-                    .selected_text(tr(format!("Page {}", selected_page + 1)))
-                    .show_ui(ui, |ui| {
-                        for (page, page_name) in self
-                            .doc
-                            .page_names
-                            .iter()
-                            .enumerate()
-                            .take(self.doc.page_count)
-                        {
-                            let label = page_name.as_ref().map_or_else(
-                                || format!("Page {}", page + 1),
-                                |name| format!("Page {}: {name}", page + 1),
-                            );
-                            ui.selectable_value(&mut selected_page, page, tr(label));
-                        }
+                ui.add_space(4.);
+                ui.horizontal_top(|ui| {
+                    // Left column: Page Name + scrollable page list (matching gsp5_doc_opts.png).
+                    ui.vertical(|ui| {
+                        ui.set_min_width(210.);
+                        ui.label(tr("Name"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.page_name_draft)
+                                .desired_width(200.),
+                        );
+                        ui.add_space(4.);
+                        egui::Frame::NONE
+                            .fill(egui::Color32::WHITE)
+                            .stroke(egui::Stroke::new(1., egui::Color32::from_gray(165)))
+                            .inner_margin(egui::Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(196.);
+                                ui.set_min_height(140.);
+                                egui::ScrollArea::vertical()
+                                    .max_height(160.)
+                                    .show(ui, |ui| {
+                                        for (page, page_name) in self
+                                            .doc
+                                            .page_names
+                                            .iter()
+                                            .enumerate()
+                                            .take(self.doc.page_count)
+                                        {
+                                            let label = page_name.as_ref().map_or_else(
+                                                || format!("Page {}", page + 1),
+                                                |name| format!("Page {}: {name}", page + 1),
+                                            );
+                                            ui.selectable_value(
+                                                &mut selected_page,
+                                                page,
+                                                tr(label),
+                                            );
+                                        }
+                                    });
+                            });
+                        ui.weak(tr("Leave the name empty to use the page number."));
                     });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Name"));
-                    ui.text_edit_singleline(&mut self.page_name_draft);
+                    ui.add_space(8.);
+                    // Right column: Page action buttons + OK/Close.
+                    ui.vertical(|ui| {
+                        let bw = egui::vec2(126., 24.);
+                        rename_page = ui
+                            .add_sized(bw, egui::Button::new(tr("Rename Page")))
+                            .clicked();
+                        add_page = ui
+                            .add_sized(bw, egui::Button::new(tr("Add Blank Page")))
+                            .clicked();
+                        copy_page = ui
+                            .add_sized(bw, egui::Button::new(tr("Copy Selected Page")))
+                            .clicked();
+                        remove_page = ui
+                            .add_enabled(
+                                self.doc.page_count > 1,
+                                egui::Button::new(tr("Remove Page…")).min_size(bw),
+                            )
+                            .clicked();
+                        ui.add_space(4.);
+                        move_up = ui
+                            .add_enabled(
+                                selected_page > 0,
+                                egui::Button::new(tr("Move Up")).min_size(bw),
+                            )
+                            .clicked();
+                        move_down = ui
+                            .add_enabled(
+                                selected_page + 1 < self.doc.page_count,
+                                egui::Button::new(tr("Move Down")).min_size(bw),
+                            )
+                            .clicked();
+                        ui.add_space(10.);
+                        close = ui.add_sized(bw, egui::Button::new(tr("OK"))).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    });
                 });
-                ui.label(tr("Leave the name empty to use the page number."));
-                rename_page = ui.button(tr("Rename Page")).clicked();
-                add_page = ui.button(tr("Add Blank Page")).clicked();
-                copy_page = ui.button(tr("Copy Selected Page")).clicked();
-                remove_page = ui
-                    .add_enabled(
-                        self.doc.page_count > 1,
-                        egui::Button::new(tr("Remove Page…")),
-                    )
-                    .clicked();
-                ui.horizontal(|ui| {
-                    move_up = ui
-                        .add_enabled(selected_page > 0, egui::Button::new(tr("Move Up")))
-                        .clicked();
-                    move_down = ui
-                        .add_enabled(
-                            selected_page + 1 < self.doc.page_count,
-                            egui::Button::new(tr("Move Down")),
-                        )
-                        .clicked();
-                });
-                close = ui.button(tr("Close")).clicked();
             });
             if selected_page != self.document_options_page {
                 self.document_options_page = selected_page;

@@ -64,32 +64,64 @@ impl Editor {
                 }
             }
         }
-        if let Some(mode) = self.dialogs.plot_points_dialog {
+        if let Some(mut mode) = self.dialogs.plot_points_dialog {
             let mut apply = false;
             let mut done = false;
             egui::Modal::new(egui::Id::new("plot_points")).show(root.ctx(), |ui| {
+                ui.set_min_width(300.);
                 ui.heading(tr("Plot Points"));
+                ui.add_space(4.);
                 ui.horizontal(|ui| {
-                    ui.label(tr(if mode == PlotPointsMode::Cartesian {
-                        "X"
-                    } else {
-                        "Radius"
-                    }));
-                    ui.text_edit_singleline(&mut self.dialogs.plot_points_first_draft);
+                    ui.radio_value(&mut mode, PlotPointsMode::Cartesian, tr("Cartesian (x, y)"));
+                    ui.radio_value(
+                        &mut mode,
+                        PlotPointsMode::Polar,
+                        tr("Polar (r, θ in degrees)"),
+                    );
                 });
+                ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    ui.label(tr(if mode == PlotPointsMode::Cartesian {
-                        "Y"
-                    } else {
-                        "Angle (degrees)"
-                    }));
-                    ui.text_edit_singleline(&mut self.dialogs.plot_points_second_draft);
+                    ui.strong("(");
+                    let r1 = ui.add(
+                        egui::TextEdit::singleline(&mut self.dialogs.plot_points_first_draft)
+                            .desired_width(90.)
+                            .hint_text(tr(if mode == PlotPointsMode::Cartesian {
+                                "X"
+                            } else {
+                                "Radius"
+                            })),
+                    );
+                    ui.strong(",");
+                    let r2 = ui.add(
+                        egui::TextEdit::singleline(&mut self.dialogs.plot_points_second_draft)
+                            .desired_width(90.)
+                            .hint_text(tr(if mode == PlotPointsMode::Cartesian {
+                                "Y"
+                            } else {
+                                "Angle (degrees)"
+                            })),
+                    );
+                    ui.strong(")");
+                    if (r1.lost_focus() || r2.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        apply = true;
+                    }
                 });
-                ui.horizontal(|ui| {
-                    apply = ui.button(tr("Plot")).clicked();
-                    done = ui.button(tr("Done")).clicked();
+                ui.add_space(8.);
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr("Plot")).clicked() {
+                        apply = true;
+                    }
+                    if ui.button(tr("Done")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        done = true;
+                    }
                 });
             });
+            self.dialogs.plot_points_dialog = Some(mode);
             if done {
                 self.dialogs.plot_points_dialog = None;
             }

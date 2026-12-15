@@ -672,5 +672,14 @@
   "Import / Export": "导入 / 导出",
   "Layer & Detail": "层次与分辨率",
   "Show Grid": "显示网格",
-  "Dotted Grid": "点状网格"
+  "Dotted Grid": "点状网格",
+  "OK": "确定",
+  "Values": "数值",
+  "Functions": "函数",
+  "Degrees (°)": "度 (°)",
+  "Radians (rad)": "弧度 (rad)",
+  "Centimeters (cm)": "厘米 (cm)",
+  "New Parameter": "新建参数",
+  "Quantity": "量纲",
+  "Use the keypad, keyboard, or Values/Functions menus to build an expression.": "使用键盘、按钮或数值/函数菜单创建一个表达式。"
 }

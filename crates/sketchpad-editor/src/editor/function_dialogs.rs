@@ -1,4 +1,5 @@
 use super::Editor;
+use super::calculation_dialogs::{KeypadMode, KeypadOutcome, expression_keypad_ui};
 use super::i18n::tr;
 use sketchpad_engine::document::Kind;
 use sketchpad_engine::function_records::{FunctionPlotMode, SimpleFunction};
@@ -103,45 +104,52 @@ impl Editor {
     pub(super) fn function_dialogs_ui(&mut self, root: &mut egui::Ui) {
         if let Some(plot) = self.dialogs.function_dialog {
             let edit_id = self.dialogs.function_edit_id;
-            let mut apply = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::new("new_function")).show(root.ctx(), |ui| {
-                ui.heading(tr(if edit_id.is_some() {
-                    "Edit function"
-                } else if plot {
-                    "Plot new function"
+            let mut value_bindings = Vec::new();
+            let mut function_bindings = Vec::new();
+            for (index, &source) in self.dialogs.function_draft_sources.iter().enumerate() {
+                let caption = self
+                    .doc
+                    .function_display_text(source)
+                    .or_else(|| self.doc.measurement_text(source))
+                    .or_else(|| {
+                        self.doc.numeric_value(source).map(|value| {
+                            format!(
+                                "{} = {value}",
+                                self.doc
+                                    .parameter_display_name(source)
+                                    .unwrap_or_else(|| format!("Object {source}"))
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| format!("Object {source}"));
+                if self.doc.function_sources(source).is_some() {
+                    function_bindings.push((format!("f{}(", index + 1), caption));
                 } else {
-                    "New function"
-                }));
-                ui.label(tr("f(x) ="));
-                ui.text_edit_singleline(&mut self.dialogs.function_draft);
-                ui.label(tr("Arithmetic in x; sin, cos, tan, asin, acos, atan, abs, sqrt, ln, log, sgn, round, trunc; constants pi/π and e"));
-                for (index, &source) in self.dialogs.function_draft_sources.iter().enumerate() {
-                    let object = &self.doc.objects()[source - 1];
-                    let alias = if self.doc.function_sources(source).is_some() {
-                        format!("f{}(…)", index + 1)
-                    } else {
-                        format!("v{}", index + 1)
-                    };
-                    let caption = self.doc.function_display_text(source)
-                        .or_else(|| self.doc.measurement_text(source))
-                        .or_else(|| self.doc.numeric_value(source).map(|value| format!("{} = {value}", self.doc.parameter_display_name(source).unwrap_or_else(|| format!("Object {source}")))))
-                        .unwrap_or_else(|| format!("Object {}", object.id));
-                    ui.label(tr(format!("{alias}: {caption}")));
+                    value_bindings.push((format!("v{}", index + 1), caption));
                 }
-                ui.horizontal(|ui| {
-                    apply = ui
-                        .button(tr(if edit_id.is_some() {
-                            "Update"
-                        } else if plot {
-                            "Plot"
-                        } else {
-                            "Create"
-                        }))
-                        .clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
-                });
+            }
+            let mut outcome = KeypadOutcome::None;
+            egui::Modal::new(egui::Id::new("new_function")).show(root.ctx(), |ui| {
+                outcome = expression_keypad_ui(
+                    ui,
+                    if edit_id.is_some() {
+                        "Edit function"
+                    } else if plot {
+                        "Plot new function"
+                    } else {
+                        "New function"
+                    },
+                    "Use the keypad, keyboard, or Values/Functions menus to build an expression.",
+                    KeypadMode::Function,
+                    &mut self.dialogs.function_draft,
+                    &value_bindings,
+                    &function_bindings,
+                    "OK",
+                    None,
+                );
             });
+            let apply = outcome == KeypadOutcome::Submit;
+            let cancel = outcome == KeypadOutcome::Cancel;
             if cancel {
                 self.dialogs.function_dialog = None;
                 self.dialogs.function_edit_id = None;

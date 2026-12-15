@@ -7,6 +7,38 @@ use sketchpad_engine::style_records::{LinePattern, LineWidth, PointStyle, RgbCol
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreferencesTab {
+    Units,
+    Color,
+    Text,
+    Tools,
+}
+
+impl PreferencesTab {
+    const ALL: [Self; 4] = [Self::Units, Self::Color, Self::Text, Self::Tools];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Units => "Units",
+            Self::Color => "Color",
+            Self::Text => "Text",
+            Self::Tools => "Tools",
+        }
+    }
+}
+
+fn precision_label(places: u16) -> &'static str {
+    match places {
+        0 => "units",
+        1 => "tenths",
+        2 => "hundredths",
+        3 => "thousandths",
+        4 => "ten-thousandths",
+        _ => "hundred-thousandths",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct PersistedPreferences {
@@ -315,129 +347,193 @@ impl Editor {
         let mut apply = false;
         let mut cancel = false;
         egui::Modal::new(egui::Id::new("preferences")).show(root.ctx(), |ui| {
+            ui.set_width(380.);
             ui.heading(tr("Preferences"));
-            ui.label(tr("Units"));
+            ui.add_space(4.);
+            // 4-tab property sheet matching GSP5's CPrefDlg (Units | Color | Text | Tools).
+            ui.horizontal(|ui| {
+                for tab in PreferencesTab::ALL {
+                    if ui
+                        .selectable_label(self.preferences_tab == tab, tr(tab.title()))
+                        .clicked()
+                    {
+                        self.preferences_tab = tab;
+                    }
+                }
+            });
             ui.separator();
-            egui::Grid::new("preference_precision")
-                .num_columns(2)
-                .spacing([12., 6.])
+            egui::Frame::NONE
+                .fill(egui::Color32::from_gray(246))
+                .stroke(egui::Stroke::new(1., egui::Color32::from_gray(195)))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    for (label, precision) in [
-                        (
-                            "Angle precision",
-                            &mut self.preferences_draft.angle_precision,
-                        ),
-                        (
-                            "Distance precision",
-                            &mut self.preferences_draft.distance_precision,
-                        ),
-                        (
-                            "Other precision",
-                            &mut self.preferences_draft.other_precision,
-                        ),
-                    ] {
-                        ui.label(tr(label));
-                        ui.add(egui::Slider::new(precision, 0..=5).text(tr("decimal places")));
-                        ui.end_row();
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(210.);
+                    match self.preferences_tab {
+                        PreferencesTab::Units => {
+                            egui::Grid::new("preference_precision")
+                                .num_columns(2)
+                                .spacing([16., 8.])
+                                .show(ui, |ui| {
+                                    ui.strong(tr("Quantity"));
+                                    ui.strong(tr("Precision"));
+                                    ui.end_row();
+                                    for (id_salt, label, precision) in [
+                                        (
+                                            "pref_prec_angle",
+                                            "Angle precision",
+                                            &mut self.preferences_draft.angle_precision,
+                                        ),
+                                        (
+                                            "pref_prec_dist",
+                                            "Distance precision",
+                                            &mut self.preferences_draft.distance_precision,
+                                        ),
+                                        (
+                                            "pref_prec_other",
+                                            "Other precision",
+                                            &mut self.preferences_draft.other_precision,
+                                        ),
+                                    ] {
+                                        ui.label(tr(label));
+                                        egui::ComboBox::from_id_salt(id_salt)
+                                            .selected_text(tr(precision_label(*precision)))
+                                            .show_ui(ui, |ui| {
+                                                for places in 0..=5u16 {
+                                                    ui.selectable_value(
+                                                        precision,
+                                                        places,
+                                                        tr(precision_label(places)),
+                                                    );
+                                                }
+                                            });
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                        PreferencesTab::Color => {
+                            ui.checkbox(
+                                &mut self.preferences_draft.update_colors_automatically,
+                                tr("Update defaults when applying colors"),
+                            );
+                            ui.checkbox(
+                                &mut self.preferences_draft.randomize_interior_colors,
+                                tr("Randomly color new interiors"),
+                            );
+                            ui.add_space(4.);
+                            egui::Grid::new("preference_colors")
+                                .num_columns(2)
+                                .spacing([12., 5.])
+                                .show(ui, |ui| {
+                                    ui.label(tr("Sketch background"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.background_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("Selection markers"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.selection_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("New points"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.point_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("New lines, rays, and segments"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.straight_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("New circles and arcs"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.round_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("New interiors"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.interior_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("New point loci"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.point_locus_color,
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr("New plots"));
+                                    ui.color_edit_button_srgb(
+                                        &mut self.preferences_draft.plot_color,
+                                    );
+                                    ui.end_row();
+                                });
+                            ui.add_space(4.);
+                            ui.checkbox(
+                                &mut self.preferences_draft.fade_traces,
+                                tr("Fade traces over time"),
+                            );
+                            ui.add_enabled(
+                                self.preferences_draft.fade_traces,
+                                egui::Slider::new(
+                                    &mut self.preferences_draft.trace_fade_seconds,
+                                    0.5..=20.,
+                                )
+                                .logarithmic(true)
+                                .suffix(" s")
+                                .text(tr("Trace lifetime")),
+                            );
+                        }
+                        PreferencesTab::Text => {
+                            ui.checkbox(
+                                &mut self.preferences_draft.show_text_palette_for_new_captions,
+                                tr("Show the Text Palette when creating a caption"),
+                            );
+                        }
+                        PreferencesTab::Tools => {
+                            ui.checkbox(
+                                &mut self.preferences_draft.double_click_deselection,
+                                tr("Require a double-click in empty space to deselect"),
+                            );
+                            ui.add_space(8.);
+                            ui.label(tr("Selection magnetism"));
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(
+                                    &mut self.preferences_draft.selection_magnetism,
+                                    SelectionMagnetism::Low,
+                                    tr("Low"),
+                                );
+                                ui.selectable_value(
+                                    &mut self.preferences_draft.selection_magnetism,
+                                    SelectionMagnetism::Medium,
+                                    tr("Medium"),
+                                );
+                                ui.selectable_value(
+                                    &mut self.preferences_draft.selection_magnetism,
+                                    SelectionMagnetism::High,
+                                    tr("High"),
+                                );
+                            });
+                            ui.add_space(8.);
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut self.preferences_draft.new_polygon_opacity,
+                                    0..=u16::MAX,
+                                )
+                                .text(tr("New polygon opacity"))
+                                .custom_formatter(|value, _| {
+                                    format!("{:.0}%", value * 100. / 65535.)
+                                }),
+                            );
+                        }
                     }
                 });
-            ui.add_space(8.);
-            ui.label(tr("Tools"));
-            ui.separator();
-            ui.checkbox(
-                &mut self.preferences_draft.double_click_deselection,
-                tr("Require a double-click in empty space to deselect"),
-            );
-            ui.add_space(8.);
-            ui.label(tr("Selection magnetism"));
+            ui.add_space(6.);
             ui.horizontal(|ui| {
-                ui.selectable_value(
-                    &mut self.preferences_draft.selection_magnetism,
-                    SelectionMagnetism::Low,
-                    tr("Low"),
-                );
-                ui.selectable_value(
-                    &mut self.preferences_draft.selection_magnetism,
-                    SelectionMagnetism::Medium,
-                    tr("Medium"),
-                );
-                ui.selectable_value(
-                    &mut self.preferences_draft.selection_magnetism,
-                    SelectionMagnetism::High,
-                    tr("High"),
-                );
-            });
-            ui.add(
-                egui::Slider::new(
-                    &mut self.preferences_draft.new_polygon_opacity,
-                    0..=u16::MAX,
-                )
-                .text(tr("New polygon opacity"))
-                .custom_formatter(|value, _| format!("{:.0}%", value * 100. / 65535.)),
-            );
-            ui.add_space(8.);
-            ui.label(tr("Color"));
-            ui.separator();
-            ui.checkbox(
-                &mut self.preferences_draft.update_colors_automatically,
-                tr("Update defaults when applying colors"),
-            );
-            ui.checkbox(
-                &mut self.preferences_draft.randomize_interior_colors,
-                tr("Randomly color new interiors"),
-            );
-            egui::Grid::new("preference_colors")
-                .num_columns(2)
-                .spacing([12., 6.])
-                .show(ui, |ui| {
-                    ui.label(tr("Sketch background"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.background_color);
-                    ui.end_row();
-                    ui.label(tr("Selection markers"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.selection_color);
-                    ui.end_row();
-                    ui.label(tr("New points"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.point_color);
-                    ui.end_row();
-                    ui.label(tr("New lines, rays, and segments"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.straight_color);
-                    ui.end_row();
-                    ui.label(tr("New circles and arcs"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.round_color);
-                    ui.end_row();
-                    ui.label(tr("New interiors"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.interior_color);
-                    ui.end_row();
-                    ui.label(tr("New point loci"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.point_locus_color);
-                    ui.end_row();
-                    ui.label(tr("New plots"));
-                    ui.color_edit_button_srgb(&mut self.preferences_draft.plot_color);
-                    ui.end_row();
+                ui.weak(tr("Preferences are saved automatically."));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    apply = ui.button(tr("OK")).clicked();
+                    cancel = ui.button(tr("Cancel")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
-            ui.checkbox(
-                &mut self.preferences_draft.fade_traces,
-                tr("Fade traces over time"),
-            );
-            ui.add_enabled(
-                self.preferences_draft.fade_traces,
-                egui::Slider::new(&mut self.preferences_draft.trace_fade_seconds, 0.5..=20.)
-                    .logarithmic(true)
-                    .suffix(" s")
-                    .text(tr("Trace lifetime")),
-            );
-            ui.add_space(8.);
-            ui.label(tr("Text"));
-            ui.separator();
-            ui.checkbox(
-                &mut self.preferences_draft.show_text_palette_for_new_captions,
-                tr("Show the Text Palette when creating a caption"),
-            );
-            ui.add_space(8.);
-            ui.weak(tr("Preferences are saved automatically."));
-            ui.horizontal(|ui| {
-                apply = ui.button(tr("Apply")).clicked();
-                cancel = ui.button(tr("Cancel")).clicked();
             });
         });
         if apply {

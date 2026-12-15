@@ -129,9 +129,12 @@ impl Editor {
                         });
                     }
                 }
-                ui.horizontal(|ui| {
+                ui.add_space(6.);
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     apply = ui.button(tr("Translate")).clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
+                    cancel = ui.button(tr("Cancel")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
             });
             self.translation_angle = angle;
@@ -173,9 +176,12 @@ impl Editor {
                         ui.add(egui::DragValue::new(&mut factor).speed(0.05));
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.add_space(6.);
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     apply = ui.button(tr("Dilate")).clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
+                    cancel = ui.button(tr("Cancel")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
             });
             self.dilation_factor = factor;
@@ -211,9 +217,12 @@ impl Editor {
                         ui.add(egui::DragValue::new(&mut angle).speed(1.));
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.add_space(6.);
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     apply = ui.button(tr("Rotate")).clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
+                    cancel = ui.button(tr("Cancel")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
             });
             self.rotation_angle = angle;

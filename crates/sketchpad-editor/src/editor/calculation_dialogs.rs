@@ -2,6 +2,239 @@ use super::i18n::tr;
 use super::{Editor, ParameterAnimationSettings};
 use sketchpad_engine::document::Kind;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeypadMode {
+    Calculator,
+    Function,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeypadOutcome {
+    None,
+    Submit,
+    Cancel,
+}
+
+/// Shared GSP5-style expression dialog body (recessed hint box, white expression
+/// input, 4×5 scientific keypad, Values/Functions/Units/Equation dropdowns, and
+/// right-aligned Cancel/OK buttons). Used by Calculate and New/Plot Function.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expression_keypad_ui(
+    ui: &mut egui::Ui,
+    title: &str,
+    hint: &str,
+    mode: KeypadMode,
+    draft: &mut String,
+    value_bindings: &[(String, String)],
+    function_bindings: &[(String, String)],
+    submit_label: &str,
+    error: Option<&str>,
+) -> KeypadOutcome {
+    let mut outcome = KeypadOutcome::None;
+    ui.set_width(356.);
+    ui.heading(tr(title));
+    ui.add_space(2.);
+
+    // Recessed top guidance / binding box matching GSP5's CCalcDialog header.
+    egui::Frame::NONE
+        .fill(egui::Color32::from_gray(244))
+        .stroke(egui::Stroke::new(1., egui::Color32::from_gray(175)))
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(340.);
+            ui.label(tr(hint));
+            if !value_bindings.is_empty() || !function_bindings.is_empty() {
+                ui.add_space(3.);
+                for (token, desc) in value_bindings.iter().chain(function_bindings.iter()) {
+                    ui.small(format!("{token} → {desc}"));
+                }
+            }
+        });
+    ui.add_space(6.);
+
+    // White expression input box (large readable font, matching GSP5).
+    let mut submitted_by_enter = false;
+    egui::Frame::NONE
+        .fill(egui::Color32::WHITE)
+        .stroke(egui::Stroke::new(1., egui::Color32::from_gray(150)))
+        .inner_margin(egui::Margin::symmetric(6, 6))
+        .show(ui, |ui| {
+            ui.set_width(344.);
+            ui.horizontal(|ui| {
+                if mode == KeypadMode::Function {
+                    ui.label(egui::RichText::new("f(x) =").size(16.).strong());
+                }
+                let edit = ui.add(
+                    egui::TextEdit::singleline(draft)
+                        .font(egui::FontId::proportional(16.))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(if mode == KeypadMode::Function {
+                            276.
+                        } else {
+                            336.
+                        }),
+                );
+                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submitted_by_enter = true;
+                }
+            });
+        });
+    ui.add_space(6.);
+
+    // 4-row × 5-column keypad on the left + dropdown buttons on the right.
+    let key_size = egui::vec2(38., 28.);
+    let wide_zero = egui::vec2(80., 28.);
+    let drop_w = 128.;
+
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4., 4.);
+            let rows: [[(&str, &str); 5]; 3] = [
+                [("7", "7"), ("8", "8"), ("9", "9"), ("+", "+"), ("^", "^")],
+                [("4", "4"), ("5", "5"), ("6", "6"), ("−", "-"), ("(", "(")],
+                [("1", "1"), ("2", "2"), ("3", "3"), ("*", "*"), (")", ")")],
+            ];
+            for row in rows {
+                ui.horizontal(|ui| {
+                    for (label, insert) in row {
+                        if ui.add_sized(key_size, egui::Button::new(label)).clicked() {
+                            draft.push_str(insert);
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if mode == KeypadMode::Calculator {
+                    if ui.add_sized(wide_zero, egui::Button::new("0")).clicked() {
+                        draft.push('0');
+                    }
+                    if ui.add_sized(key_size, egui::Button::new(".")).clicked() {
+                        draft.push('.');
+                    }
+                } else {
+                    if ui.add_sized(key_size, egui::Button::new("0")).clicked() {
+                        draft.push('0');
+                    }
+                    if ui.add_sized(key_size, egui::Button::new(".")).clicked() {
+                        draft.push('.');
+                    }
+                    if ui
+                        .add_sized(
+                            key_size,
+                            egui::Button::new(egui::RichText::new("x").italics().strong()),
+                        )
+                        .clicked()
+                    {
+                        draft.push('x');
+                    }
+                }
+                if ui.add_sized(key_size, egui::Button::new("÷")).clicked() {
+                    draft.push('/');
+                }
+                if ui.add_sized(key_size, egui::Button::new("←")).clicked() {
+                    draft.pop();
+                }
+            });
+        });
+
+        ui.add_space(10.);
+
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4., 6.);
+            egui::ComboBox::from_id_salt("calc_values_menu")
+                .width(drop_w)
+                .selected_text(tr("Values"))
+                .show_ui(ui, |ui| {
+                    for (label, insert) in [("π", "pi"), ("e", "e")] {
+                        if ui.selectable_label(false, label).clicked() {
+                            draft.push_str(insert);
+                        }
+                    }
+                    if !value_bindings.is_empty() {
+                        ui.separator();
+                        for (token, desc) in value_bindings {
+                            if ui
+                                .selectable_label(false, format!("{token} ({desc})"))
+                                .clicked()
+                            {
+                                draft.push_str(token);
+                            }
+                        }
+                    }
+                });
+            egui::ComboBox::from_id_salt("calc_functions_menu")
+                .width(drop_w)
+                .selected_text(tr("Functions"))
+                .show_ui(ui, |ui| {
+                    for func in [
+                        "sin", "cos", "tan", "asin", "acos", "atan", "abs", "sqrt", "ln", "log",
+                        "round", "trunc", "sgn",
+                    ] {
+                        if ui.selectable_label(false, func).clicked() {
+                            draft.push_str(func);
+                            draft.push('(');
+                        }
+                    }
+                    if !function_bindings.is_empty() {
+                        ui.separator();
+                        for (token, desc) in function_bindings {
+                            if ui
+                                .selectable_label(false, format!("{token} ({desc})"))
+                                .clicked()
+                            {
+                                draft.push_str(token);
+                            }
+                        }
+                    }
+                });
+            egui::ComboBox::from_id_salt("calc_units_menu")
+                .width(drop_w)
+                .selected_text(tr("Units"))
+                .show_ui(ui, |ui| {
+                    for (label, insert) in [
+                        ("Degrees (°)", "°"),
+                        ("Radians (rad)", " rad"),
+                        ("Centimeters (cm)", " cm"),
+                    ] {
+                        if ui.selectable_label(false, tr(label)).clicked() {
+                            draft.push_str(insert);
+                        }
+                    }
+                });
+            if mode == KeypadMode::Function {
+                egui::ComboBox::from_id_salt("calc_equation_menu")
+                    .width(drop_w)
+                    .selected_text(tr("Equation"))
+                    .show_ui(ui, |ui| {
+                        ui.label("y = f(x)");
+                    });
+            }
+        });
+    });
+
+    if let Some(error) = error {
+        ui.add_space(4.);
+        ui.colored_label(ui.visuals().error_fg_color, tr(error));
+    }
+
+    ui.add_space(8.);
+    ui.separator();
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let can_submit = !draft.trim().is_empty();
+        if ui
+            .add_enabled(can_submit, egui::Button::new(tr(submit_label)))
+            .clicked()
+            || (submitted_by_enter && can_submit)
+        {
+            outcome = KeypadOutcome::Submit;
+        }
+        if ui.button(tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            outcome = KeypadOutcome::Cancel;
+        }
+    });
+    outcome
+}
+
 impl Editor {
     pub(super) fn begin_parameter_dialog(&mut self, id: usize) -> Result<(), String> {
         let Some(Kind::Parameter(group)) = self
@@ -66,56 +299,86 @@ impl Editor {
     pub(super) fn calculation_dialogs_ui(&mut self, root: &mut egui::Ui) {
         if self.dialogs.calculation_dialog {
             let edit_id = self.dialogs.calculation_edit_id;
-            let mut apply = false;
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::new("calculation_expression")).show(root.ctx(), |ui| {
-                ui.heading(tr(if edit_id.is_some() {
-                    "Edit calculation"
-                } else {
-                    "Calculate"
-                }));
-                ui.text_edit_singleline(&mut self.dialogs.calculation_draft);
-                if let Some(id) = edit_id {
-                    ui.label(tr("Use v1, v2, … for saved numeric sources and f1, f2, … for saved functions"));
-                    for (index, source) in self.doc.objects()[id - 1].kind.dependencies().iter().enumerate() {
-                        let prefix = if self.doc.objects()[*source - 1].kind.is_function() { "f" } else { "v" };
-                        ui.label(format!("{prefix}{} → #{source}", index + 1));
-                    }
-                } else {
-                    ui.label(tr(
-                    if self.doc.selected.iter().any(|&id| self.doc.objects().get(id - 1).is_some_and(|object| matches!(object.kind, Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))) {
-                        "Use f1(…), f2(…), … for selected functions and v1, v2, … for values, in selection order"
-                    } else if self.doc.selected.len() >= 2 {
-                        "Use v1, v2, … in selection order; a and b also name the first two values"
-                    } else if self.doc.selected.len() == 1
-                        && self.doc.selected.iter().next().is_some_and(|&id| {
+            let mut value_bindings = Vec::new();
+            let mut function_bindings = Vec::new();
+            if let Some(id) = edit_id {
+                for (index, &source) in self.doc.objects()[id - 1]
+                    .kind
+                    .dependencies()
+                    .iter()
+                    .enumerate()
+                {
+                    let desc = self
+                        .doc
+                        .function_display_text(source)
+                        .or_else(|| self.doc.measurement_text(source))
+                        .or_else(|| {
                             self.doc
-                                .objects()
-                                .get(id - 1)
-                                .is_some_and(|object| object.kind.is_distance_value())
+                                .parameter_display_name(source)
+                                .map(|n| format!("{n} (#{source})"))
                         })
-                    {
-                        "Selected length: × factor, ÷ divisor, or an expression using v"
-                    } else if self.doc.selected.len() == 1 && self.doc.selected.iter().next().is_some_and(|&id| self.doc.objects().get(id - 1).is_some_and(|object| object.kind.numeric_unit().is_some())) {
-                        "Use a parameter by name, or a selected numeric value as v; degree literals use °"
+                        .unwrap_or_else(|| format!("#{source}"));
+                    if self.doc.objects()[source - 1].kind.is_function() {
+                        function_bindings.push((format!("f{}(", index + 1), desc));
                     } else {
-                        "Enter numbers, arithmetic, functions, pi/π, e, and cm, degree, or radian literals"
-                    }),
-                    );
+                        value_bindings.push((format!("v{}", index + 1), desc));
+                    }
                 }
-                if self.doc.selected.iter().all(|&id| self.doc.objects().get(id - 1).is_some_and(|o| o.kind.numeric_unit().is_some())) {
-                    ui.label(tr("Functions: sin, cos, tan (degrees), asin, acos, atan, abs, sqrt, ln, log, sgn, round, trunc; constants: pi, π, e"));
+            } else {
+                let ordered: Vec<usize> = self
+                    .selection_order
+                    .iter()
+                    .copied()
+                    .filter(|id| self.doc.selected.contains(id))
+                    .collect();
+                for (index, &id) in ordered.iter().enumerate() {
+                    if let Some(object) = self.doc.objects().get(id.saturating_sub(1)) {
+                        let desc = self
+                            .doc
+                            .function_display_text(id)
+                            .or_else(|| self.doc.measurement_text(id))
+                            .or_else(|| self.doc.parameter_display_name(id))
+                            .unwrap_or_else(|| format!("#{id}"));
+                        if object.kind.is_function() {
+                            function_bindings.push((format!("f{}(", index + 1), desc));
+                        } else if object.kind.numeric_unit().is_some() {
+                            let token = if ordered.len() == 1 {
+                                self.doc
+                                    .parameter_display_name(id)
+                                    .unwrap_or_else(|| "v".to_owned())
+                            } else {
+                                format!("v{}", index + 1)
+                            };
+                            value_bindings.push((token, desc));
+                        }
+                    }
                 }
-                ui.horizontal(|ui| {
-                    apply = ui
-                        .button(tr(if edit_id.is_some() { "Update" } else { "Create" }))
-                        .clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
-                });
-                if let Some(error) = &self.dialogs.numeric_dialog_error {
-                    ui.colored_label(ui.visuals().error_fg_color, tr(error));
-                }
+            }
+            let hint = if edit_id.is_some() {
+                "Use v1, v2, … for saved numeric sources and f1, f2, … for saved functions"
+            } else {
+                "Use the keypad, keyboard, or Values/Functions menus to build an expression."
+            };
+            let mut outcome = KeypadOutcome::None;
+            egui::Modal::new(egui::Id::new("calculation_expression")).show(root.ctx(), |ui| {
+                outcome = expression_keypad_ui(
+                    ui,
+                    if edit_id.is_some() {
+                        "Edit calculation"
+                    } else {
+                        "Calculate"
+                    },
+                    hint,
+                    KeypadMode::Calculator,
+                    &mut self.dialogs.calculation_draft,
+                    &value_bindings,
+                    &function_bindings,
+                    if edit_id.is_some() { "Update" } else { "OK" },
+                    self.dialogs.numeric_dialog_error.as_deref(),
+                );
             });
+            let apply = outcome == KeypadOutcome::Submit;
+            let cancel = outcome == KeypadOutcome::Cancel;
             if cancel {
                 self.dialogs.calculation_dialog = false;
                 self.dialogs.calculation_edit_id = None;
@@ -294,19 +557,48 @@ impl Editor {
             let mut apply = false;
             let mut cancel = false;
             egui::Modal::new(egui::Id::new("named_parameter")).show(root.ctx(), |ui| {
-                ui.heading(tr("New named parameter"));
+                ui.set_min_width(290.);
+                ui.heading(tr("New Parameter"));
+                ui.add_space(4.);
                 ui.horizontal(|ui| {
-                    ui.label(tr("Name"));
-                    ui.text_edit_singleline(&mut self.dialogs.parameter_name_draft);
+                    ui.vertical(|ui| {
+                        ui.label(tr("Name"));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.dialogs.parameter_name_draft)
+                                .desired_width(110.),
+                        );
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            apply = true;
+                        }
+                    });
+                    ui.add_space(4.);
+                    ui.vertical(|ui| {
+                        ui.add_space(18.);
+                        ui.strong("=");
+                    });
+                    ui.add_space(4.);
+                    ui.vertical(|ui| {
+                        ui.label(tr("Value"));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.dialogs.parameter_value_draft)
+                                .desired_width(110.),
+                        );
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            apply = true;
+                        }
+                    });
                 });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Value"));
-                    ui.text_edit_singleline(&mut self.dialogs.parameter_value_draft);
-                });
-                ui.label(tr("Finite values, up to 32 native numeric tokens"));
-                ui.horizontal(|ui| {
-                    apply = ui.button(tr("Create")).clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
+                ui.add_space(8.);
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr("OK")).clicked() {
+                        apply = true;
+                    }
+                    if ui.button(tr("Cancel")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        cancel = true;
+                    }
                 });
             });
             if cancel {
