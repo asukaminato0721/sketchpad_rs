@@ -325,7 +325,10 @@ impl Editor {
         entries
     }
 
-    pub(super) fn script_for_source(&self, source: ToolSource) -> Result<EmbeddedToolScript, String> {
+    pub(super) fn script_for_source(
+        &self,
+        source: ToolSource,
+    ) -> Result<EmbeddedToolScript, String> {
         match source {
             ToolSource::Embedded(index) => self.doc.embedded_tool_script(index),
             ToolSource::Folder { document, tool } => {
@@ -466,8 +469,7 @@ impl Editor {
                                         .strong()
                                         .color(egui::Color32::from_rgb(20, 85, 190))
                                 } else if is_done {
-                                    egui::RichText::new(line)
-                                        .color(egui::Color32::from_gray(95))
+                                    egui::RichText::new(line).color(egui::Color32::from_gray(95))
                                 } else {
                                     egui::RichText::new(line)
                                 };

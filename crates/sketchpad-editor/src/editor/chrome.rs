@@ -216,10 +216,8 @@ impl Editor {
                                 p.circle_filled(nib, 1.8, stroke.color);
                             }
                             Tool::InkEraser => {
-                                let box_rect = egui::Rect::from_center_size(
-                                    center,
-                                    egui::vec2(14., 9.),
-                                );
+                                let box_rect =
+                                    egui::Rect::from_center_size(center, egui::vec2(14., 9.));
                                 p.rect(
                                     box_rect,
                                     2.,

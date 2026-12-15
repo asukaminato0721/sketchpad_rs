@@ -25,16 +25,17 @@ impl Editor {
                         self.scale = (self.scale * (dy * 0.001).exp()).clamp(0.05, 20.);
                     }
                 }
-                if response.drag_started() && matches!(self.tool, Tool::InkPen | Tool::InkEraser) {
-                    if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                        let world = vp.world(p);
-                        if self.tool == Tool::InkPen {
-                            self.ink.begin_stroke(self.doc.active_page, world);
-                        } else {
-                            self.ink.begin_erase();
-                            let tol = 12.0 / f64::from(vp.scale.max(0.05));
-                            self.ink.erase_at(self.doc.active_page, world, tol);
-                        }
+                if response.drag_started()
+                    && matches!(self.tool, Tool::InkPen | Tool::InkEraser)
+                    && let Some(p) = ui.input(|i| i.pointer.press_origin())
+                {
+                    let world = vp.world(p);
+                    if self.tool == Tool::InkPen {
+                        self.ink.begin_stroke(self.doc.active_page, world);
+                    } else {
+                        self.ink.begin_erase();
+                        let tol = 12.0 / f64::from(vp.scale.max(0.05));
+                        self.ink.erase_at(self.doc.active_page, world, tol);
                     }
                 }
                 if response.drag_started()

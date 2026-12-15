@@ -40,11 +40,7 @@ impl Default for PersistedPreferences {
 }
 
 impl PersistedPreferences {
-    fn from_editor(
-        prefs: &Preferences,
-        show_toolbox: bool,
-        tool_folder: Option<PathBuf>,
-    ) -> Self {
+    fn from_editor(prefs: &Preferences, show_toolbox: bool, tool_folder: Option<PathBuf>) -> Self {
         Self {
             double_click_deselection: prefs.double_click_deselection,
             selection_magnetism: prefs.selection_magnetism,
@@ -158,8 +154,8 @@ impl Editor {
     }
 
     pub(super) fn save_persisted_preferences(&self) -> Result<(), String> {
-        let path = PersistedPreferences::config_path()
-            .ok_or("No configuration directory is available")?;
+        let path =
+            PersistedPreferences::config_path().ok_or("No configuration directory is available")?;
         let persisted = PersistedPreferences::from_editor(
             &self.preferences,
             self.show_toolbox,
@@ -468,19 +464,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
 
-        let mut prefs = Preferences::default();
-        prefs.double_click_deselection = true;
-        prefs.selection_magnetism = SelectionMagnetism::High;
-        prefs.angle_precision = 4;
-        prefs.background_color = [245, 245, 240];
-        let saved = PersistedPreferences::from_editor(&prefs, false, Some(dir.path().to_path_buf()));
+        let prefs = Preferences {
+            double_click_deselection: true,
+            selection_magnetism: SelectionMagnetism::High,
+            angle_precision: 4,
+            background_color: [245, 245, 240],
+            ..Default::default()
+        };
+        let saved =
+            PersistedPreferences::from_editor(&prefs, false, Some(dir.path().to_path_buf()));
         saved.save_to(&path).unwrap();
 
         let loaded = PersistedPreferences::load_from(&path);
         let mut editor = Editor::new(Document::new());
         editor.apply_persisted_preferences(loaded);
         assert!(editor.preferences.double_click_deselection);
-        assert_eq!(editor.preferences.selection_magnetism, SelectionMagnetism::High);
+        assert_eq!(
+            editor.preferences.selection_magnetism,
+            SelectionMagnetism::High
+        );
         assert_eq!(editor.preferences.angle_precision, 4);
         assert_eq!(editor.preferences.background_color, [245, 245, 240]);
         assert!(!editor.show_toolbox);

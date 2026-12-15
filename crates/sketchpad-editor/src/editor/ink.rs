@@ -382,8 +382,10 @@ mod tests {
 
     #[test]
     fn svg_overlay_renders_polylines_for_active_page_only() {
-        let mut layer = InkLayer::default();
-        layer.smoothing = InkSmoothing::Freehand;
+        let mut layer = InkLayer {
+            smoothing: InkSmoothing::Freehand,
+            ..Default::default()
+        };
         layer.begin_stroke(0, Point { x: 10.0, y: 20.0 });
         layer.extend_stroke(Point { x: 30.0, y: 40.0 });
         layer.finish_stroke();

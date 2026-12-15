@@ -145,11 +145,46 @@ impl Editor {
                 });
                 ui.horizontal(|ui| {
                     for (label, color) in [
-                        ("Black", RgbColor { red: 0, green: 0, blue: 0 }),
-                        ("Red", RgbColor { red: 210, green: 30, blue: 30 }),
-                        ("Blue", RgbColor { red: 25, green: 80, blue: 195 }),
-                        ("Green", RgbColor { red: 20, green: 140, blue: 60 }),
-                        ("Purple", RgbColor { red: 128, green: 0, blue: 128 }),
+                        (
+                            "Black",
+                            RgbColor {
+                                red: 0,
+                                green: 0,
+                                blue: 0,
+                            },
+                        ),
+                        (
+                            "Red",
+                            RgbColor {
+                                red: 210,
+                                green: 30,
+                                blue: 30,
+                            },
+                        ),
+                        (
+                            "Blue",
+                            RgbColor {
+                                red: 25,
+                                green: 80,
+                                blue: 195,
+                            },
+                        ),
+                        (
+                            "Green",
+                            RgbColor {
+                                red: 20,
+                                green: 140,
+                                blue: 60,
+                            },
+                        ),
+                        (
+                            "Purple",
+                            RgbColor {
+                                red: 128,
+                                green: 0,
+                                blue: 128,
+                            },
+                        ),
                     ] {
                         let swatch = egui::Color32::from_rgb(color.red, color.green, color.blue);
                         if ui
