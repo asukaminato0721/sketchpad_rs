@@ -26,7 +26,11 @@ struct ToolDocument {
 }
 
 impl ToolFolder {
-    fn load(path: &Path) -> Result<Self, String> {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn load(path: &Path) -> Result<Self, String> {
         let path = path
             .canonicalize()
             .map_err(|error| format!("Cannot open tool folder: {error}"))?;
@@ -248,6 +252,9 @@ impl Editor {
                 let document_count = folder.documents.len();
                 let skipped = folder.skipped;
                 self.tool_folder = Some(folder);
+                if let Err(error) = self.save_persisted_preferences() {
+                    log::warn!("Could not save preferences: {error}");
+                }
                 self.status = format!(
                     "Loaded {tool_count} tool(s) from {document_count} document(s){}",
                     if skipped == 0 {
@@ -264,6 +271,9 @@ impl Editor {
     fn forget_tool_folder(&mut self) {
         self.cancel_custom_tool_state();
         self.tool_folder = None;
+        if let Err(error) = self.save_persisted_preferences() {
+            log::warn!("Could not save preferences: {error}");
+        }
         self.status = "Forgot the tool folder".into();
     }
 

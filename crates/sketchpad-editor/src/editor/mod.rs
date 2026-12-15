@@ -125,7 +125,7 @@ enum PaperSize {
     Letter,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SelectionMagnetism {
     Low,
     Medium,

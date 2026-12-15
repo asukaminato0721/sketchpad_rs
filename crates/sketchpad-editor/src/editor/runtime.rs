@@ -512,6 +512,7 @@ pub(crate) fn run() {
     log::info!("Startup: initialize editor");
     let mut editor = Editor::new(doc);
     editor.language = super::i18n::Language::load();
+    editor.load_persisted_preferences();
     editor.untitled_name = untitled_name;
     let mut application = Application {
         editor,
