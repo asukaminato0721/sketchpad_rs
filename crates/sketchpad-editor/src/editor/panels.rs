@@ -253,6 +253,11 @@ impl Editor {
     }
 
     pub(super) fn insert_math_symbol(&mut self, symbol: &str) {
+        if self.inline_text_edit.is_some() {
+            self.edit_buffer.push_str(symbol);
+            self.status = format!("Inserted symbol {symbol}");
+            return;
+        }
         let selected_text = self.doc.selected.iter().copied().find(|&id| {
             self.doc
                 .objects()

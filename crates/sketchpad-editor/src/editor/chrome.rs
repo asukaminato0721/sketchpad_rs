@@ -343,6 +343,7 @@ fn tool_tooltip(tool: Tool) -> &'static str {
 
 impl Editor {
     fn activate_tool(&mut self, tool: Tool) {
+        self.commit_inline_text_edit();
         self.tool = tool;
         self.toolbox.remember(tool);
         self.toolbox.open_flyout = None;
@@ -352,7 +353,7 @@ impl Editor {
         self.arrow_drag_anchor = None;
         self.ink.cancel_active();
         self.custom_tool_inputs.clear();
-        if matches!(tool, Tool::Text | Tool::Info) {
+        if tool == Tool::Info {
             self.show_inspector = true;
         }
     }

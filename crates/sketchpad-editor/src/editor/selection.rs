@@ -14,6 +14,41 @@ impl Editor {
         }
         self.doc.add(Kind::Free(self.doc.snap_point(v.world(p))))
     }
+    pub(super) fn begin_inline_text_edit(&mut self, id: usize) {
+        if let Some(Kind::PlainText { text, .. }) = self
+            .doc
+            .objects()
+            .get(id.saturating_sub(1))
+            .filter(|o| !o.deleted && o.page == self.doc.active_page)
+            .map(|o| &o.kind)
+        {
+            self.edit_buffer = text.clone();
+            self.inspected = Some(id);
+            self.inline_text_edit = Some(id);
+            self.inline_text_focus_pending = true;
+            if self.preferences.show_text_palette_for_new_captions {
+                self.show_text_palette = true;
+            }
+        }
+    }
+
+    pub(super) fn commit_inline_text_edit(&mut self) {
+        let Some(id) = self.inline_text_edit.take() else {
+            return;
+        };
+        self.inline_text_focus_pending = false;
+        let unchanged = matches!(
+            self.doc.objects().get(id.saturating_sub(1)).map(|o| &o.kind),
+            Some(Kind::PlainText { text, .. }) if text == &self.edit_buffer
+        );
+        if !unchanged
+            && !self.edit_buffer.is_empty()
+            && let Err(error) = self.doc.edit_text(id, &self.edit_buffer)
+        {
+            self.status = error;
+        }
+    }
+
     pub(super) fn select_only(&mut self, id: usize) {
         self.doc.selected.clear();
         self.doc.selected.insert(id);
@@ -356,15 +391,16 @@ impl Editor {
                 let id = self.point_at(v, p);
                 self.select_only(id);
             }
-            Tool::Text => match self.doc.add_text(&self.text_draft, v.world(p)) {
-                Ok(id) => {
-                    self.select_only(id);
-                    if self.preferences.show_text_palette_for_new_captions {
-                        self.show_text_palette = true;
+            Tool::Text => {
+                self.commit_inline_text_edit();
+                match self.doc.add_text(&self.text_draft, v.world(p)) {
+                    Ok(id) => {
+                        self.select_only(id);
+                        self.begin_inline_text_edit(id);
                     }
+                    Err(error) => self.status = error,
                 }
-                Err(error) => self.status = error,
-            },
+            }
             Tool::Segment | Tool::Ray | Tool::Line | Tool::Circle => {
                 let id = self.point_at(v, p);
                 if let Some(a) = self.pending.take() {

@@ -362,6 +362,8 @@ struct Editor {
     text_font_input: String,
     text_selected_range: Option<(usize, usize, usize)>,
     inspected: Option<usize>,
+    inline_text_edit: Option<usize>,
+    inline_text_focus_pending: bool,
     edit_buffer: String,
     scale: f32,
     center: Point,
@@ -415,6 +417,8 @@ impl Editor {
         self.marker_angle_points.clear();
         self.arrow_drag_anchor = None;
         self.inspected = None;
+        self.inline_text_edit = None;
+        self.inline_text_focus_pending = false;
         self.image_textures.clear();
     }
 
@@ -506,6 +510,8 @@ impl Editor {
             text_font_input: "Tahoma".into(),
             text_selected_range: None,
             inspected: None,
+            inline_text_edit: None,
+            inline_text_focus_pending: false,
             edit_buffer: String::new(),
             scale: 1.,
             center: Point { x: 400., y: 300. },

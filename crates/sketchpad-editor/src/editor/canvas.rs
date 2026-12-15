@@ -254,6 +254,9 @@ impl Editor {
                     && let Some(p) = response.interact_pointer_pos()
                 {
                     self.toolbox.open_flyout = None;
+                    if self.tool != Tool::Text {
+                        self.commit_inline_text_edit();
+                    }
                     let multi = ui.input(|i| i.modifiers.shift);
                     self.click(&vp, p, multi);
                 }
@@ -298,6 +301,10 @@ impl Editor {
                                         self.dialogs.plot_presentation_draft = presentation;
                                     }
                                 }
+                            }
+                            Kind::PlainText { .. } => {
+                                self.select_only(id);
+                                self.begin_inline_text_edit(id);
                             }
                             _ => {}
                         }
@@ -885,6 +892,64 @@ impl Editor {
                             5.,
                             egui::Stroke::new(1.5, egui::Color32::from_rgb(180, 40, 100)),
                         );
+                    }
+                }
+                if let Some(edit_id) = self.inline_text_edit {
+                    let origin = doc
+                        .objects()
+                        .get(edit_id.saturating_sub(1))
+                        .filter(|o| !o.deleted && o.page == self.doc.active_page)
+                        .and_then(|o| match &o.kind {
+                            Kind::PlainText { rect, .. } => Some(vp.screen(Point {
+                                x: f64::from(rect.left),
+                                y: f64::from(rect.top),
+                            })),
+                            _ => None,
+                        });
+                    if let Some(pos) = origin {
+                        let style = doc.text_font_state(edit_id);
+                        let size = style.as_ref().map_or(16., |s| f32::from(s.size_code));
+                        let font_id =
+                            self.canvas_font_id(style.as_ref().map(|s| s.family.as_str()), size);
+                        let mut close_inline = false;
+                        egui::Area::new(egui::Id::unique("inline_canvas_text_edit"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(pos)
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::NONE
+                                    .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 248, 248))
+                                    .stroke(egui::Stroke::new(
+                                        1.,
+                                        egui::Color32::from_rgb(65, 115, 185),
+                                    ))
+                                    .inner_margin(egui::Margin::symmetric(4, 3))
+                                    .show(ui, |ui| {
+                                        let edit = ui.add(
+                                            egui::TextEdit::multiline(&mut self.edit_buffer)
+                                                .font(font_id)
+                                                .desired_rows(1)
+                                                .desired_width(180.)
+                                                .frame(egui::Frame::NONE),
+                                        );
+                                        if self.inline_text_focus_pending {
+                                            edit.request_focus();
+                                            self.inline_text_focus_pending = false;
+                                        }
+                                        if ui.input(|i| {
+                                            i.key_pressed(egui::Key::Escape)
+                                                || (i.modifiers.command
+                                                    && i.key_pressed(egui::Key::Enter))
+                                        }) {
+                                            close_inline = true;
+                                        }
+                                    });
+                            });
+                        if close_inline {
+                            self.commit_inline_text_edit();
+                        }
+                    } else {
+                        self.inline_text_edit = None;
+                        self.inline_text_focus_pending = false;
                     }
                 }
             });
