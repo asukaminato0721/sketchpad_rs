@@ -383,19 +383,10 @@ impl Editor {
                         | Kind::PolarAngleValue(..)
                         | Kind::VertexAngleValue(..) => {
                             let marker = doc.angle_marker_geometry(o.id)?;
+                            let sector_screen: Vec<_> =
+                                marker.sector.iter().map(|&pt| v.screen(pt)).collect();
                             let inside = o.angle_marker_style?.opacity != 0
-                                && marker
-                                    .sector
-                                    .iter()
-                                    .zip(marker.sector.iter().cycle().skip(1))
-                                    .take(marker.sector.len())
-                                    .fold(false, |inside, (a, b)| {
-                                        let (a, b) = (v.screen(*a), v.screen(*b));
-                                        inside
-                                            ^ ((a.y > p.y) != (b.y > p.y)
-                                                && p.x
-                                                    < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
-                                    });
+                                && crate::render::point_in_polygon(&sector_screen, p);
                             if inside {
                                 0.
                             } else {
@@ -408,8 +399,11 @@ impl Editor {
                                                 let a = v.screen(pair[0]);
                                                 let b = v.screen(pair[1]);
                                                 let ab = b - a;
-                                                let t = ((p - a).dot(ab) / ab.length_sq())
-                                                    .clamp(0., 1.);
+                                                let t = if ab.length_sq() < 1e-6 {
+                                                    0.
+                                                } else {
+                                                    ((p - a).dot(ab) / ab.length_sq()).clamp(0., 1.)
+                                                };
                                                 (p - (a + ab * t)).length()
                                             })
                                             .collect::<Vec<_>>()
@@ -436,16 +430,7 @@ impl Editor {
                             let points = doc.filled_region_points(o.id)?;
                             let points: Vec<_> =
                                 points.into_iter().map(|point| v.screen(point)).collect();
-                            let inside = points
-                                .iter()
-                                .zip(points.iter().cycle().skip(1))
-                                .take(points.len())
-                                .fold(false, |inside, (a, b)| {
-                                    inside
-                                        ^ ((a.y > p.y) != (b.y > p.y)
-                                            && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
-                                });
-                            if inside {
+                            if crate::render::point_in_polygon(&points, p) {
                                 0.
                             } else {
                                 points
@@ -470,40 +455,30 @@ impl Editor {
                         | Kind::ParameterLocus(_, _, _, _) => {
                             if let Some(polygons) = doc.locus_polygon_surfaces(o.id, 125)
                                 && polygons.iter().any(|points| {
-                                    points
-                                        .iter()
-                                        .zip(points.iter().cycle().skip(1))
-                                        .take(points.len())
-                                        .fold(false, |inside, (a, b)| {
-                                            let a = v.screen(*a);
-                                            let b = v.screen(*b);
-                                            inside
-                                                ^ ((a.y > p.y) != (b.y > p.y)
-                                                    && p.x
-                                                        < (b.x - a.x) * (p.y - a.y) / (b.y - a.y)
-                                                            + a.x)
-                                        })
+                                    let screen: Vec<_> =
+                                        points.iter().map(|&pt| v.screen(pt)).collect();
+                                    crate::render::point_in_polygon(&screen, p)
                                 })
                             {
                                 return Some((o.id, 0.));
                             }
-                            if let Some(points) = doc.plot_sample_points(o.id, 256) {
+                            if let Some(points) = doc.plot_sample_points(o.id, 384) {
                                 points
                                     .into_iter()
                                     .map(|point| p.distance(v.screen(point)))
                                     .min_by(f32::total_cmp)?
                             } else {
                                 let segments = doc
-                                    .function_plot_segments(o.id, 256)
-                                    .or_else(|| doc.parametric_plot_segments(o.id, 256))
+                                    .function_plot_segments(o.id, 384)
+                                    .or_else(|| doc.parametric_plot_segments(o.id, 384))
                                     .map(|segments| {
                                         segments
                                             .into_iter()
                                             .map(|(start, end)| (start, end, LineMode::Segment))
                                             .collect::<Vec<_>>()
                                     })
-                                    .or_else(|| doc.locus_strokes(o.id, 256))
-                                    .or_else(|| doc.sampled_mapped_strokes(o.id, 256))?;
+                                    .or_else(|| doc.locus_strokes(o.id, 384))
+                                    .or_else(|| doc.sampled_mapped_strokes(o.id, 384))?;
                                 segments
                                     .iter()
                                     .map(|(start, end, mode)| {

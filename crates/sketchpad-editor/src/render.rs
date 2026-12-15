@@ -13,7 +13,22 @@ use crate::style_records::{
 use crate::text_records::display_label_name;
 use egui::{Pos2, Rect};
 use std::fmt::Write as _;
-use wgpu::util::DeviceExt;
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb_to_linear_f64(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
 
 fn rgba(color: RgbColor, alpha: f32) -> [f32; 4] {
     [
@@ -87,7 +102,12 @@ fn curve_screen_paths(vp: &Viewport, segments: &[(Point, Point, LineMode)]) -> V
     paths
 }
 
-fn plot_arrow_segments(doc: &Document, vp: &Viewport, id: usize) -> Vec<(Pos2, Pos2)> {
+fn plot_arrow_segments(
+    doc: &Document,
+    vp: &Viewport,
+    id: usize,
+    segments: &[(Point, Point, LineMode)],
+) -> Vec<(Pos2, Pos2)> {
     let Some(object) = doc.objects().get(id.saturating_sub(1)) else {
         return Vec::new();
     };
@@ -97,16 +117,16 @@ fn plot_arrow_segments(doc: &Document, vp: &Viewport, id: usize) -> Vec<(Pos2, P
     if presentation.discrete || !presentation.show_arrows_and_endpoints {
         return Vec::new();
     }
-    let Some(segments) = doc
-        .function_plot_segments(id, 384)
-        .or_else(|| doc.parametric_plot_segments(id, 384))
-    else {
+    if !matches!(
+        object.kind,
+        Kind::FunctionPlot(..) | Kind::ParametricPlot(..)
+    ) {
+        return Vec::new();
+    }
+    let Some(&(first, after_first, _)) = segments.first() else {
         return Vec::new();
     };
-    let Some(&(first, after_first)) = segments.first() else {
-        return Vec::new();
-    };
-    let Some(&(before_last, last)) = segments.last() else {
+    let Some(&(before_last, last, _)) = segments.last() else {
         return Vec::new();
     };
     let arrow = |tip: Point, inside: Point| {
@@ -976,25 +996,68 @@ fn polar_grid_for_frame(
     (paths, dots)
 }
 
-fn square_grid_points(lines: &[(Pos2, Pos2)], vp: &Viewport) -> Vec<Pos2> {
+fn square_grid_points_for_frame(doc: &Document, vp: &Viewport, frame_id: usize) -> Vec<Pos2> {
+    let Some(frame) = doc.graph_frame(frame_id) else {
+        return Vec::new();
+    };
+    let corners = [
+        vp.rect.left_top(),
+        vp.rect.right_top(),
+        vp.rect.left_bottom(),
+        vp.rect.right_bottom(),
+    ];
+    let coordinates = corners
+        .into_iter()
+        .filter_map(|corner| {
+            let world = vp.world(corner);
+            frame.coordinates(crate::graph::GraphPoint {
+                x: world.x,
+                y: world.y,
+            })
+        })
+        .collect::<Vec<_>>();
+    if coordinates.len() != 4 {
+        return Vec::new();
+    }
+    let (xmin, xmax) = coordinates
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.x), hi.max(p.x))
+        });
+    let (ymin, ymax) = coordinates
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+    let (x_lo, x_hi) = (xmin.floor() - 1., xmax.ceil() + 1.);
+    let (y_lo, y_hi) = (ymin.floor() - 1., ymax.ceil() + 1.);
+    if !x_lo.is_finite() || !x_hi.is_finite() || !y_lo.is_finite() || !y_hi.is_finite() {
+        return Vec::new();
+    }
+    let x_interval = ((x_hi - x_lo) / 200.).ceil().max(1.) as i64;
+    let y_interval = ((y_hi - y_lo) / 200.).ceil().max(1.) as i64;
     let mut points = Vec::new();
-    for (index, (a, b)) in lines.iter().enumerate() {
-        let u = *b - *a;
-        for (c, d) in &lines[index + 1..] {
-            let v = *d - *c;
-            let determinant = u.x * v.y - u.y * v.x;
-            if determinant.abs() < 1e-4 {
-                continue;
-            }
-            let w = *c - *a;
-            let t = (w.x * v.y - w.y * v.x) / determinant;
-            let s = (w.x * u.y - w.y * u.x) / determinant;
-            if (-1e-4..=1.0001).contains(&t) && (-1e-4..=1.0001).contains(&s) {
-                let point = *a + u * t;
-                if vp.rect.contains(point) {
-                    points.push(point);
+    let mut gx = x_lo as i64;
+    while gx <= x_hi as i64 {
+        let mut gy = y_lo as i64;
+        while gy <= y_hi as i64 {
+            if let Some(world) = frame.world(gx as f64, gy as f64) {
+                let screen = vp.screen(Point {
+                    x: world.x,
+                    y: world.y,
+                });
+                if vp.rect.contains(screen) {
+                    points.push(screen);
                 }
             }
+            gy = gy.saturating_add(y_interval);
+            if gy == i64::MAX {
+                break;
+            }
+        }
+        gx = gx.saturating_add(x_interval);
+        if gx == i64::MAX {
+            break;
         }
     }
     points
@@ -1036,21 +1099,19 @@ fn grid_geometry(doc: &Document, vp: &Viewport) -> GridGeometry {
                     geometry.polar_paths.extend(paths);
                 }
             }
+        } else if dotted {
+            let dots = square_grid_points_for_frame(doc, vp, object.id);
+            if selected {
+                geometry.selected_dots.extend(dots);
+            } else {
+                geometry.dots.extend(dots);
+            }
         } else {
             let lines = grid_lines_for_frame(doc, vp, object.id);
-            if dotted {
-                let dots = square_grid_points(&lines, vp);
-                if selected {
-                    geometry.selected_dots.extend(dots);
-                } else {
-                    geometry.dots.extend(dots);
-                }
+            if selected {
+                geometry.selected_lines.extend(lines);
             } else {
-                if selected {
-                    geometry.selected_lines.extend(lines);
-                } else {
-                    geometry.lines.extend(lines);
-                }
+                geometry.lines.extend(lines);
             }
         }
     }
@@ -1689,7 +1750,7 @@ fn svg_page_with_layout(
                     .unwrap();
                 }
             } else {
-                for (start, end, mode) in segments {
+                for &(start, end, mode) in &segments {
                     if let Some((a, b)) = clipped_line(vp.screen(start), vp.screen(end), mode, r) {
                         writeln!(
                             svg,
@@ -1700,7 +1761,7 @@ fn svg_page_with_layout(
                     }
                 }
             }
-            for (tip, wing) in plot_arrow_segments(doc, vp, o.id) {
+            for (tip, wing) in plot_arrow_segments(doc, vp, o.id, &segments) {
                 writeln!(
                     svg,
                     "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"{}/>",
@@ -2323,9 +2384,11 @@ fn svg_page_with_layout(
 }
 struct Mesh {
     vertices: Vec<Vertex>,
+    indices: Vec<u32>,
     width: f32,
     height: f32,
     ppp: f32,
+    is_srgb: bool,
 }
 impl Mesh {
     fn locus_strokes(
@@ -2355,17 +2418,29 @@ impl Mesh {
         }
     }
     fn v(&self, p: Pos2, c: [f32; 4]) -> Vertex {
+        let color = if self.is_srgb {
+            [
+                srgb_to_linear(c[0]),
+                srgb_to_linear(c[1]),
+                srgb_to_linear(c[2]),
+                c[3],
+            ]
+        } else {
+            c
+        };
         Vertex {
             pos: [
                 2. * p.x * self.ppp / self.width - 1.,
                 1. - 2. * p.y * self.ppp / self.height,
             ],
-            color: c,
+            color,
         }
     }
     fn tri(&mut self, a: Pos2, b: Pos2, c: Pos2, col: [f32; 4]) {
+        let base = self.vertices.len() as u32;
         self.vertices
             .extend_from_slice(&[self.v(a, col), self.v(b, col), self.v(c, col)]);
+        self.indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
     fn line(&mut self, a: Pos2, b: Pos2, w: f32, col: [f32; 4]) {
         let d = b - a;
@@ -2374,8 +2449,15 @@ impl Mesh {
             return;
         }
         let off = egui::vec2(-d.y / n, d.x / n) * w / 2.;
-        self.tri(a + off, b + off, b - off, col);
-        self.tri(a + off, b - off, a - off, col);
+        let base = self.vertices.len() as u32;
+        self.vertices.extend_from_slice(&[
+            self.v(a + off, col),
+            self.v(b + off, col),
+            self.v(b - off, col),
+            self.v(a - off, col),
+        ]);
+        self.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     fn styled_path(
         &mut self,
@@ -2388,20 +2470,22 @@ impl Mesh {
             return;
         }
         let width = line_width(style.width);
-        let mut edges = points
-            .windows(2)
-            .map(|pair| (pair[0], pair[1]))
-            .collect::<Vec<_>>();
-        if closed {
-            edges.push((points[points.len() - 1], points[0]));
-        }
         if style.pattern == LinePattern::Solid {
-            for (a, b) in edges {
-                self.line(a, b, width, color);
+            for pair in points.windows(2) {
+                self.line(pair[0], pair[1], width, color);
+            }
+            if closed {
+                self.line(points[points.len() - 1], points[0], width, color);
             }
             return;
         }
-        let total: f32 = edges.iter().map(|(a, b)| a.distance(*b)).sum();
+        let mut total: f32 = points
+            .windows(2)
+            .map(|pair| pair[0].distance(pair[1]))
+            .sum();
+        if closed {
+            total += points[points.len() - 1].distance(points[0]);
+        }
         let scale = (total / 20_000.).max(1.);
         let (on, off) = match style.pattern {
             LinePattern::Dashed => (9. * scale, 6. * scale),
@@ -2410,11 +2494,11 @@ impl Mesh {
         };
         let cycle = on + off;
         let mut traveled = 0.;
-        for (a, b) in edges {
+        let mut emit_dashed_edge = |a: Pos2, b: Pos2| {
             let delta = b - a;
             let length = delta.length();
             if length < 0.01 {
-                continue;
+                return;
             }
             let mut along = 0.;
             while along < length - 0.001 {
@@ -2437,23 +2521,42 @@ impl Mesh {
                 along += step;
             }
             traveled += length;
+        };
+        for pair in points.windows(2) {
+            emit_dashed_edge(pair[0], pair[1]);
+        }
+        if closed {
+            emit_dashed_edge(points[points.len() - 1], points[0]);
         }
     }
     fn disk(&mut self, p: Pos2, r: f32, col: [f32; 4]) {
-        for i in 0..20 {
-            let a = i as f32 * std::f32::consts::TAU / 20.;
-            let b = (i + 1) as f32 * std::f32::consts::TAU / 20.;
-            self.tri(
-                p,
-                p + egui::vec2(a.cos(), a.sin()) * r,
-                p + egui::vec2(b.cos(), b.sin()) * r,
-                col,
-            );
+        const SEGMENTS: u32 = 20;
+        let center_idx = self.vertices.len() as u32;
+        self.vertices.push(self.v(p, col));
+        for i in 0..SEGMENTS {
+            let a = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
+            self.vertices
+                .push(self.v(p + egui::vec2(a.cos(), a.sin()) * r, col));
+        }
+        for i in 0..SEGMENTS {
+            let next = (i + 1) % SEGMENTS;
+            self.indices
+                .extend_from_slice(&[center_idx, center_idx + 1 + i, center_idx + 1 + next]);
         }
     }
     fn polygon(&mut self, points: &[Pos2], fill: [f32; 4]) {
-        for [a, b, c] in polygon_triangles(points) {
-            self.tri(points[a], points[b], points[c], fill);
+        let triangles = polygon_triangles(points);
+        if triangles.is_empty() {
+            return;
+        }
+        let base = self.vertices.len() as u32;
+        for &point in points {
+            let vertex = self.v(point, fill);
+            self.vertices.push(vertex);
+        }
+        for [a, b, c] in triangles {
+            self.indices
+                .extend_from_slice(&[base + a as u32, base + b as u32, base + c as u32]);
         }
     }
 }
@@ -2536,12 +2639,31 @@ impl TraceSample {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct MeshCacheKey {
+    vp_rect: [u32; 4],
+    vp_scale: u32,
+    vp_center: [u64; 2],
+    size: [u32; 2],
+    ppp: u32,
+    selection_color: [u8; 3],
+}
+
 pub struct GeometryRenderer {
     pipeline: wgpu::RenderPipeline,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    msaa_target: Option<(wgpu::TextureView, [u32; 2])>,
+    vertex_buffer: Option<(wgpu::Buffer, usize)>,
+    index_buffer: Option<(wgpu::Buffer, usize)>,
+    cached_doc: Option<std::sync::Arc<crate::document::EvaluatedDocument>>,
+    cached_key: Option<MeshCacheKey>,
+    cached_index_count: u32,
 }
 
 pub struct RenderTarget<'a> {
     pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub view: &'a wgpu::TextureView,
     pub size: [u32; 2],
@@ -2555,7 +2677,8 @@ pub struct RenderPreferences {
 }
 
 impl GeometryRenderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count: u32) -> Self {
+        let sample_count = if sample_count >= 4 { 4 } else { 1 };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sketch geometry"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
@@ -2596,46 +2719,215 @@ impl GeometryRenderer {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
             multiview_mask: None,
             cache: None,
         });
-        Self { pipeline }
+        Self {
+            pipeline,
+            format,
+            sample_count,
+            msaa_target: None,
+            vertex_buffer: None,
+            index_buffer: None,
+            cached_doc: None,
+            cached_key: None,
+            cached_index_count: 0,
+        }
     }
     pub fn render(
-        &self,
+        &mut self,
         target: RenderTarget<'_>,
         doc: &Document,
         vp: &Viewport,
         traces: &[TraceSample],
         preferences: RenderPreferences,
     ) {
-        let evaluated = doc.evaluated();
+        let evaluated = std::sync::Arc::new(doc.evaluated());
         self.render_evaluated(target, &evaluated, vp, traces, preferences);
     }
 
     pub fn render_evaluated(
-        &self,
+        &mut self,
         target: RenderTarget<'_>,
-        doc: &crate::document::EvaluatedDocument,
+        doc: &std::sync::Arc<crate::document::EvaluatedDocument>,
         vp: &Viewport,
         traces: &[TraceSample],
         preferences: RenderPreferences,
     ) {
-        doc.prepare_locus_strokes(384);
         let RenderTarget {
             device,
+            queue,
             encoder,
             view,
             size,
             pixels_per_point: ppp,
         } = target;
-        let mut mesh = Mesh {
-            vertices: Vec::new(),
-            width: size[0] as f32,
-            height: size[1] as f32,
-            ppp,
+        let cache_key = MeshCacheKey {
+            vp_rect: [
+                vp.rect.min.x.to_bits(),
+                vp.rect.min.y.to_bits(),
+                vp.rect.max.x.to_bits(),
+                vp.rect.max.y.to_bits(),
+            ],
+            vp_scale: vp.scale.to_bits(),
+            vp_center: [vp.center.x.to_bits(), vp.center.y.to_bits()],
+            size,
+            ppp: ppp.to_bits(),
+            selection_color: preferences.selection_color,
         };
+        let cache_hit = traces.is_empty()
+            && self
+                .cached_doc
+                .as_ref()
+                .is_some_and(|cached| std::sync::Arc::ptr_eq(cached, doc))
+            && self.cached_key.as_ref() == Some(&cache_key);
+        if !cache_hit {
+            doc.prepare_locus_strokes(384);
+            let mut mesh = Mesh {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                width: size[0] as f32,
+                height: size[1] as f32,
+                ppp,
+                is_srgb: self.format.is_srgb(),
+            };
+            Self::build_mesh(&mut mesh, doc, vp, traces, &preferences);
+            self.cached_index_count = mesh.indices.len() as u32;
+            if !mesh.vertices.is_empty() && !mesh.indices.is_empty() {
+                let vertex_bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+                let index_bytes: &[u8] = bytemuck::cast_slice(&mesh.indices);
+                let needs_vbuf = self
+                    .vertex_buffer
+                    .as_ref()
+                    .is_none_or(|(_, cap)| *cap < vertex_bytes.len());
+                if needs_vbuf {
+                    let cap = vertex_bytes.len().next_power_of_two().max(4096);
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("sketch vertices"),
+                        size: cap as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    self.vertex_buffer = Some((buffer, cap));
+                }
+                if let Some((buffer, _)) = &self.vertex_buffer {
+                    queue.write_buffer(buffer, 0, vertex_bytes);
+                }
+                let needs_ibuf = self
+                    .index_buffer
+                    .as_ref()
+                    .is_none_or(|(_, cap)| *cap < index_bytes.len());
+                if needs_ibuf {
+                    let cap = index_bytes.len().next_power_of_two().max(4096);
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("sketch indices"),
+                        size: cap as u64,
+                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    self.index_buffer = Some((buffer, cap));
+                }
+                if let Some((buffer, _)) = &self.index_buffer {
+                    queue.write_buffer(buffer, 0, index_bytes);
+                }
+            }
+            if traces.is_empty() {
+                self.cached_doc = Some(std::sync::Arc::clone(doc));
+                self.cached_key = Some(cache_key);
+            } else {
+                self.cached_doc = None;
+                self.cached_key = None;
+            }
+        }
+        let bg = if self.format.is_srgb() {
+            wgpu::Color {
+                r: srgb_to_linear_f64(f64::from(preferences.background_color[0]) / 255.),
+                g: srgb_to_linear_f64(f64::from(preferences.background_color[1]) / 255.),
+                b: srgb_to_linear_f64(f64::from(preferences.background_color[2]) / 255.),
+                a: 1.,
+            }
+        } else {
+            wgpu::Color {
+                r: f64::from(preferences.background_color[0]) / 255.,
+                g: f64::from(preferences.background_color[1]) / 255.,
+                b: f64::from(preferences.background_color[2]) / 255.,
+                a: 1.,
+            }
+        };
+        if self.sample_count > 1 {
+            let needs_msaa = self
+                .msaa_target
+                .as_ref()
+                .is_none_or(|(_, cached_size)| *cached_size != size);
+            if needs_msaa {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("sketch msaa"),
+                    size: wgpu::Extent3d {
+                        width: size[0].max(1),
+                        height: size[1].max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: self.sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                self.msaa_target = Some((texture.create_view(&Default::default()), size));
+            }
+        }
+        let (color_view, resolve_target, store_op) = if let Some((msaa_view, _)) = &self.msaa_target
+        {
+            (msaa_view, Some(view), wgpu::StoreOp::Discard)
+        } else {
+            (view, None, wgpu::StoreOp::Store)
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sketch"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(bg),
+                    store: store_op,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        if self.cached_index_count > 0
+            && let (Some((vbuf, _)), Some((ibuf, _))) = (&self.vertex_buffer, &self.index_buffer)
+        {
+            let x = (vp.rect.min.x * ppp).max(0.) as u32;
+            let y = (vp.rect.min.y * ppp).max(0.) as u32;
+            let right = (vp.rect.max.x * ppp).min(size[0] as f32) as u32;
+            let bottom = (vp.rect.max.y * ppp).min(size[1] as f32) as u32;
+            if right > x && bottom > y {
+                pass.set_scissor_rect(x, y, right - x, bottom - y);
+                pass.set_pipeline(&self.pipeline);
+                pass.set_vertex_buffer(0, vbuf.slice(..));
+                pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.cached_index_count, 0, 0..1);
+            }
+        }
+    }
+
+    fn build_mesh(
+        mesh: &mut Mesh,
+        doc: &crate::document::EvaluatedDocument,
+        vp: &Viewport,
+        traces: &[TraceSample],
+        preferences: &RenderPreferences,
+    ) {
         let dark = [0.14, 0.18, 0.24, 1.];
         let blue = [0.09, 0.42, 0.84, 1.];
         let selected = [
@@ -2962,7 +3254,7 @@ impl GeometryRenderer {
                         mesh.styled_path(&path, false, stroke, col);
                     }
                 } else {
-                    for (start, end, mode) in segments {
+                    for &(start, end, mode) in &segments {
                         if let Some((a, b)) =
                             clipped_line(vp.screen(start), vp.screen(end), mode, vp.rect)
                         {
@@ -2979,7 +3271,7 @@ impl GeometryRenderer {
                         }
                     }
                 }
-                for (tip, wing) in plot_arrow_segments(doc, vp, o.id) {
+                for (tip, wing) in plot_arrow_segments(doc, vp, o.id, &segments) {
                     mesh.line(tip, wing, line_width(stroke.width), col);
                 }
             }
@@ -3117,46 +3409,6 @@ impl GeometryRenderer {
                         if highlighted { selected } else { color },
                     );
                 }
-            }
-        }
-        let buffer = (!mesh.vertices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("sketch vertices"),
-                contents: bytemuck::cast_slice(&mesh.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("sketch"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: f64::from(preferences.background_color[0]) / 255.,
-                        g: f64::from(preferences.background_color[1]) / 255.,
-                        b: f64::from(preferences.background_color[2]) / 255.,
-                        a: 1.,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
-        if let Some(buffer) = buffer {
-            let x = (vp.rect.min.x * ppp).max(0.) as u32;
-            let y = (vp.rect.min.y * ppp).max(0.) as u32;
-            let right = (vp.rect.max.x * ppp).min(size[0] as f32) as u32;
-            let bottom = (vp.rect.max.y * ppp).min(size[1] as f32) as u32;
-            if right > x && bottom > y {
-                pass.set_scissor_rect(x, y, right - x, bottom - y);
-                pass.set_pipeline(&self.pipeline);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..mesh.vertices.len() as u32, 0..1);
             }
         }
     }

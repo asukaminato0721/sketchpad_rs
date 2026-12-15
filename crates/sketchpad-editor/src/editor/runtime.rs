@@ -117,7 +117,16 @@ impl GraphicsState {
             egui_wgpu::RendererOptions::default(),
         );
         log::info!("Startup: create geometry renderer");
-        let geometry = GeometryRenderer::new(&device, config.format);
+        let msaa_samples = if adapter
+            .get_texture_format_features(config.format)
+            .flags
+            .sample_count_supported(4)
+        {
+            4
+        } else {
+            1
+        };
+        let geometry = GeometryRenderer::new(&device, config.format, msaa_samples);
         log::info!("Startup: graphics initialized; waiting for first frame");
         window.request_redraw();
 
@@ -236,6 +245,7 @@ impl GraphicsState {
         self.geometry.render_evaluated(
             crate::render::RenderTarget {
                 device: &self.device,
+                queue: &self.queue,
                 encoder: &mut encoder,
                 view: &view,
                 size: [self.size.width, self.size.height],
@@ -375,6 +385,8 @@ impl ApplicationHandler<mcp::Event> for Application {
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         log::info!("Application suspended");
+        self.editor.image_textures.clear();
+        self.editor.print_preview_texture = None;
         self.graphics = None;
     }
 
@@ -391,7 +403,7 @@ impl ApplicationHandler<mcp::Event> for Application {
             return;
         }
 
-        let _ = graphics
+        let response = graphics
             .egui_state
             .on_window_event(&graphics.window, &event);
         match event {
@@ -409,7 +421,29 @@ impl ApplicationHandler<mcp::Event> for Application {
             }
             WindowEvent::Resized(size) => graphics.resize(size),
             WindowEvent::RedrawRequested => graphics.redraw(&mut self.editor, event_loop),
-            _ => graphics.window.request_redraw(),
+            WindowEvent::CursorMoved { .. } => {
+                if response.repaint
+                    || self.editor.dragging.is_some()
+                    || self.editor.pending.is_some()
+                    || self.editor.custom_tool_path_start.is_some()
+                {
+                    graphics.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Ime(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false) => {
+                graphics.window.request_redraw();
+            }
+            _ => {
+                if response.repaint {
+                    graphics.window.request_redraw();
+                }
+            }
         }
     }
 
