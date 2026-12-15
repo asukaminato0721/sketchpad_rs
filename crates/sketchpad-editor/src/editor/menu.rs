@@ -968,6 +968,17 @@ impl Editor {
                         self.show_text_palette = !self.show_text_palette;
                         ui.close();
                     }
+                    if ui
+                        .button(tr(if self.show_symbol_palette {
+                            "Hide Symbol Palette"
+                        } else {
+                            "Show Symbol Palette"
+                        }))
+                        .clicked()
+                    {
+                        self.show_symbol_palette = !self.show_symbol_palette;
+                        ui.close();
+                    }
                     if ui.button(tr("Fit Sketch")).clicked() {
                         self.fit();
                         ui.close();

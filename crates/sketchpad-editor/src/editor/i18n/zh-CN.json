@@ -647,5 +647,12 @@
   "Smooth Curve": "平滑曲线",
   "Undo Ink": "撤销绘图",
   "Redo Ink": "重做绘图",
-  "Clear Ink Drawings": "清除绘图"
+  "Clear Ink Drawings": "清除绘图",
+  "Symbol Palette": "符号输入面板",
+  "Show Symbol Palette": "显示符号输入面板",
+  "Hide Symbol Palette": "隐藏符号输入面板",
+  "Symbols…": "符号…",
+  "Greek": "希腊字母",
+  "Geometry": "几何符号",
+  "Operators": "运算与关系"
 }

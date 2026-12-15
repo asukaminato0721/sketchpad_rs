@@ -1,7 +1,43 @@
 use super::i18n::tr;
 use super::{Editor, MarkedAngle, Tool};
 use sketchpad_engine::document::{EditRestriction, Kind, TextStyleCommand};
+use sketchpad_engine::style_records::RgbColor;
 use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SymbolGroup {
+    Greek,
+    Geometry,
+    Operators,
+}
+
+impl SymbolGroup {
+    const ALL: [Self; 3] = [Self::Greek, Self::Geometry, Self::Operators];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Greek => "Greek",
+            Self::Geometry => "Geometry",
+            Self::Operators => "Operators",
+        }
+    }
+
+    fn symbols(self) -> &'static [&'static str] {
+        match self {
+            Self::Greek => &[
+                "α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "λ", "μ", "π", "ρ", "σ", "τ", "φ", "ω",
+                "Γ", "Δ", "Θ", "Λ", "Π", "Σ", "Φ", "Ψ", "Ω",
+            ],
+            Self::Geometry => &[
+                "∠", "∟", "°", "′", "″", "∥", "⊥", "△", "○", "⊙", "≅", "∼", "⌒", "→", "⇒", "⇔",
+            ],
+            Self::Operators => &[
+                "±", "×", "÷", "·", "≠", "≡", "≈", "≤", "≥", "∞", "√", "²", "³", "⁻¹", "½", "⅓",
+                "¼", "∈", "∉", "⊂", "∪", "∩", "∅",
+            ],
+        }
+    }
+}
 
 impl Editor {
     pub(super) fn motion_controller_ui(&mut self, root: &mut egui::Ui) {
@@ -107,8 +143,113 @@ impl Editor {
                         self.apply_selected_text_family();
                     }
                 });
+                ui.horizontal(|ui| {
+                    for (label, color) in [
+                        ("Black", RgbColor { red: 0, green: 0, blue: 0 }),
+                        ("Red", RgbColor { red: 210, green: 30, blue: 30 }),
+                        ("Blue", RgbColor { red: 25, green: 80, blue: 195 }),
+                        ("Green", RgbColor { red: 20, green: 140, blue: 60 }),
+                        ("Purple", RgbColor { red: 128, green: 0, blue: 128 }),
+                    ] {
+                        let swatch = egui::Color32::from_rgb(color.red, color.green, color.blue);
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("■").color(swatch))
+                                    .fill(egui::Color32::from_gray(236)),
+                            )
+                            .on_hover_text(tr(label))
+                            .clicked()
+                        {
+                            self.apply_selected_color(color, false);
+                        }
+                    }
+                    if ui
+                        .selectable_label(self.show_symbol_palette, tr("Symbols…"))
+                        .clicked()
+                    {
+                        self.show_symbol_palette = !self.show_symbol_palette;
+                    }
+                });
             });
         self.show_text_palette = open;
+    }
+
+    pub(super) fn insert_math_symbol(&mut self, symbol: &str) {
+        let selected_text = self.doc.selected.iter().copied().find(|&id| {
+            self.doc
+                .objects()
+                .get(id.saturating_sub(1))
+                .is_some_and(|obj| matches!(obj.kind, Kind::PlainText { .. }))
+        });
+        if self.tool == Tool::Text && selected_text.is_none() {
+            self.text_draft.push_str(symbol);
+            self.status = format!("Inserted symbol {symbol} into new text");
+            return;
+        }
+        if let Some(id) = selected_text {
+            let next_text = if self.inspected == Some(id) {
+                self.edit_buffer.push_str(symbol);
+                self.edit_buffer.clone()
+            } else if let Kind::PlainText { text, .. } = &self.doc.objects()[id - 1].kind {
+                format!("{text}{symbol}")
+            } else {
+                symbol.to_owned()
+            };
+            self.status = match self.doc.edit_text(id, &next_text) {
+                Ok(()) => format!("Inserted symbol {symbol} into text {id}"),
+                Err(error) => error,
+            };
+            return;
+        }
+        if let Some(id) = self.inspected
+            && self.show_inspector
+            && self.doc.can_edit_geometry_label(id)
+        {
+            self.edit_buffer.push_str(symbol);
+            self.status = format!("Inserted symbol {symbol} into label draft");
+            return;
+        }
+        self.text_draft.push_str(symbol);
+        self.status = format!("Inserted symbol {symbol} into text draft");
+    }
+
+    pub(super) fn symbol_palette_ui(&mut self, root: &mut egui::Ui) {
+        if !self.show_symbol_palette {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(tr("Symbol Palette"))
+            .id(egui::Id::new("Symbol Palette"))
+            .default_pos(egui::pos2(220., 335.))
+            .resizable(false)
+            .open(&mut open)
+            .show(root.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    for group in SymbolGroup::ALL {
+                        if ui
+                            .selectable_label(self.symbol_palette_group == group, tr(group.title()))
+                            .clicked()
+                        {
+                            self.symbol_palette_group = group;
+                        }
+                    }
+                });
+                ui.separator();
+                let symbols = self.symbol_palette_group.symbols();
+                for row in symbols.chunks(8) {
+                    ui.horizontal(|ui| {
+                        for &sym in row {
+                            if ui
+                                .add_sized(egui::vec2(28., 24.), egui::Button::new(sym))
+                                .clicked()
+                            {
+                                self.insert_math_symbol(sym);
+                            }
+                        }
+                    });
+                }
+            });
+        self.show_symbol_palette = open;
     }
 }
 
@@ -389,5 +530,32 @@ impl Editor {
                 &self.status
             }));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sketchpad_engine::document::{Document, Point};
+
+    #[test]
+    fn symbol_palette_inserts_into_draft_and_selected_plain_text() {
+        let mut editor = Editor::new(Document::new());
+        editor.tool = Tool::Text;
+        editor.text_draft = "Area = ".into();
+        editor.insert_math_symbol("π");
+        editor.insert_math_symbol("²");
+        assert_eq!(editor.text_draft, "Area = π²");
+
+        let id = editor
+            .doc
+            .add_text("Angle ", Point { x: 120.0, y: 120.0 })
+            .unwrap();
+        editor.select_only(id);
+        editor.tool = Tool::Select;
+        editor.insert_math_symbol("∠");
+        editor.insert_math_symbol("α");
+        let (text, _) = editor.doc.text_content(id).unwrap();
+        assert_eq!(text, "Angle ∠α");
     }
 }

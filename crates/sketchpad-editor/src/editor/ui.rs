@@ -116,6 +116,7 @@ impl Editor {
         self.menu_ui(root);
         self.motion_controller_ui(root);
         self.text_palette_ui(root);
+        self.symbol_palette_ui(root);
         self.tool_strip_ui(root);
         self.status_ui(root);
         self.page_tabs_ui(root);
