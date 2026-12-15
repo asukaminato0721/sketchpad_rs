@@ -1,6 +1,7 @@
 use super::records::{put_record, records, u32_at};
 use super::{Document, ImagePlacement, Kind, Object, Point};
 use crate::graph::GraphPoint;
+use sketchpad_format::record_kind;
 
 const HEADER: [u8; 28] = [
     0x7a, 0, 0, 0, 0, 0, 0x0b, 0, 0x61, 0, 0x21, 1, 0, 0, 0, 0, 0xff, 0xff, 0x51, 0x5c, 0xc1, 0xbd,
@@ -30,7 +31,15 @@ pub(super) fn decode_data_function(
     let rs = records(&framed).ok()?;
     if header != HEADER
         || rs.iter().map(|record| record.kind).collect::<Vec<_>>()
-            != [0x07d0, 0x07d2, 0x07d3, 0x0907, 0x07d5, 0x07d8, 0x07d7]
+            != [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::GOBJ_CONSTRAINT,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END,
+            ]
     {
         return None;
     }
@@ -79,20 +88,20 @@ pub(super) fn data_function_group(
     let source = u32::try_from(source).map_err(|_| "Picture reference is too large")?;
     let frame = u32::try_from(frame).map_err(|_| "Coordinate-system reference is too large")?;
     let mut group = Vec::new();
-    put_record(&mut group, 0x07d0, &HEADER);
+    put_record(&mut group, record_kind::GOBJ_HEADER, &HEADER);
     let mut references = Vec::with_capacity(12);
     references.extend_from_slice(&2_u32.to_le_bytes());
     references.extend_from_slice(&source.to_le_bytes());
     references.extend_from_slice(&frame.to_le_bytes());
-    put_record(&mut group, 0x07d2, &references);
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &references);
     let mut attributes = [0_u8; 16];
     attributes[..4].copy_from_slice(&122_u32.to_le_bytes());
     attributes[4..8].copy_from_slice(&smoothing.to_le_bytes());
-    put_record(&mut group, 0x07d3, &attributes);
-    put_record(&mut group, 0x0907, &EXPRESSION);
-    put_record(&mut group, 0x07d5, &LABEL);
-    put_record(&mut group, 0x07d8, &[0, 0]);
-    put_record(&mut group, 0x07d7, &[]);
+    put_record(&mut group, record_kind::GOBJ_CONSTRAINT, &attributes);
+    put_record(&mut group, record_kind::CALCULATION_PAYLOAD, &EXPRESSION);
+    put_record(&mut group, record_kind::GOBJ_LABEL, &LABEL);
+    put_record(&mut group, record_kind::GOBJ_LABEL_STYLE, &[0, 0]);
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     Ok(group)
 }
 

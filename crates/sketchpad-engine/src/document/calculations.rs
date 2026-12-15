@@ -5,6 +5,7 @@ use crate::table_records::{
     NumericUnit, ParameterAnimationSettings, ParameterCalculationGroup, ParameterGroup,
 };
 use crate::value_equation_records::ValueEquationKind;
+use sketchpad_format::record_kind;
 
 pub(super) fn calculation_bytes(kind: &Kind) -> Option<&[u8]> {
     match kind {
@@ -544,12 +545,16 @@ impl Document {
                     let rs = super::records::records(&self.original)?;
                     let start = rs
                         .iter()
-                        .position(|record| record.kind == 0x07d0 && record.data.start == header)
+                        .position(|record| {
+                            record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                        })
                         .ok_or("Missing numeric caption group")?;
                     let record = rs[start + 1..]
                         .iter()
-                        .take_while(|record| record.kind != 0x07d7)
-                        .find(|record| record.kind == 0x07d8 && record.data.len() == 2)
+                        .take_while(|record| record.kind != record_kind::GOBJ_END)
+                        .find(|record| {
+                            record.kind == record_kind::GOBJ_LABEL_STYLE && record.data.len() == 2
+                        })
                         .ok_or("Missing measurement caption font")?;
                     u16::from_le_bytes(self.original[record.data.clone()].try_into().unwrap())
                         as usize
@@ -714,7 +719,7 @@ impl Document {
         }
         let rs = super::records::records(&self.original)?;
         let styles = super::embedded_tools::document_records(&rs)
-            .filter(|record| record.kind == 0x04b3)
+            .filter(|record| record.kind == record_kind::TEXT_STYLE)
             .collect::<Vec<_>>();
         let style = styles.get(index).ok_or_else(|| {
             format!(
@@ -729,7 +734,7 @@ impl Document {
             .map(u16::from_le_bytes)
             .ok_or("Invalid numeric caption font style")? as usize;
         let family = super::embedded_tools::document_records(&rs)
-            .filter(|record| record.kind == 0x04b1)
+            .filter(|record| record.kind == record_kind::FONT_FAMILY)
             .nth(family_index)
             .ok_or("Missing numeric caption font family")?;
         let family_name = crate::text_style_records::decode_font_family_payload(

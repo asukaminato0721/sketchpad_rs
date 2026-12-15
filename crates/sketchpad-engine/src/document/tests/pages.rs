@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn selected_page_persists_without_content_edits_and_native_bytes_match() {
@@ -77,7 +78,7 @@ fn blank_pages_roundtrip_with_geometry_and_undo() {
     let native_records = records(native).unwrap();
     let second_page = native_records
         .iter()
-        .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
+        .filter(|record| record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216)
         .nth(1)
         .unwrap()
         .start;
@@ -161,7 +162,8 @@ fn page_names_roundtrip_and_undo() {
         .unwrap()
         .into_iter()
         .find(|record| {
-            record.kind == 0x044c && named_bytes[record.data.clone()].starts_with(b"Review")
+            record.kind == record_kind::SECTION_TITLE
+                && named_bytes[record.data.clone()].starts_with(b"Review")
         })
         .unwrap();
     assert_eq!(&named_bytes[review.data], b"Review\0\0");
@@ -286,7 +288,7 @@ fn removing_link_destination_invalidates_link_like_native_sketchpad() {
         let action = records(bytes)
             .unwrap()
             .into_iter()
-            .find(|record| record.kind == 0x0906 && record.data.len() == 24)
+            .find(|record| record.kind == record_kind::ACTION_PAYLOAD && record.data.len() == 24)
             .unwrap();
         assert_eq!(
             &bytes[action.data.start + 14..action.data.start + 16],
@@ -316,7 +318,7 @@ fn removing_link_destination_invalidates_link_like_native_sketchpad() {
     let action = records(&generated)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x0906 && record.data.len() == 24)
+        .find(|record| record.kind == record_kind::ACTION_PAYLOAD && record.data.len() == 24)
         .unwrap();
     assert_eq!(
         &generated[action.data.start + 14..action.data.start + 16],

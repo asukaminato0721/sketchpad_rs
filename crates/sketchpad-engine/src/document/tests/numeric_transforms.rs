@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn numeric_ratio_shapes_match_native_and_track_signed_parameter_edits() {
@@ -51,13 +52,13 @@ fn numeric_ratio_shapes_match_native_and_track_signed_parameter_edits() {
             let records = records(bytes).unwrap();
             let start = records
                 .iter()
-                .filter(|r| r.kind == 0x07d0)
+                .filter(|r| r.kind == record_kind::GOBJ_HEADER)
                 .nth(image - 1)
                 .unwrap()
                 .start;
             let end = records
                 .iter()
-                .find(|r| r.start > start && r.kind == 0x07d7)
+                .find(|r| r.start > start && r.kind == record_kind::GOBJ_END)
                 .unwrap()
                 .data
                 .end;
@@ -314,13 +315,13 @@ fn numeric_angle_shapes_match_native_records_and_follow_edits() {
             let records = records(bytes).unwrap();
             let start = records
                 .iter()
-                .filter(|r| r.kind == 0x07d0)
+                .filter(|r| r.kind == record_kind::GOBJ_HEADER)
                 .nth(9)
                 .unwrap()
                 .start;
             let end = records
                 .iter()
-                .find(|r| r.start > start && r.kind == 0x07d7)
+                .find(|r| r.start > start && r.kind == record_kind::GOBJ_END)
                 .unwrap()
                 .data
                 .end;
@@ -595,13 +596,13 @@ fn measured_angles_drive_rotation_and_iteration_without_intermediate_calculation
         let records = records(bytes).unwrap();
         let start = records
             .iter()
-            .filter(|record| record.kind == 0x07d0)
+            .filter(|record| record.kind == record_kind::GOBJ_HEADER)
             .nth(6)
             .unwrap()
             .start;
         let end = records
             .iter()
-            .find(|record| record.start > start && record.kind == 0x07d7)
+            .find(|record| record.start > start && record.kind == record_kind::GOBJ_END)
             .unwrap()
             .data
             .end;

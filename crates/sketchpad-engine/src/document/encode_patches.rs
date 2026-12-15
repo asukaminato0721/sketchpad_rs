@@ -4,6 +4,7 @@ use super::records::{header, put_record, records, u32_at};
 use super::{Document, IterationDepth, Kind, Object};
 use crate::plot_points_records::PlotPointsMode;
 use crate::{function_records, style_records, text_object, text_style_records};
+use sketchpad_format::record_kind;
 
 fn apply_reverse_splices(bytes: &mut Vec<u8>, edits: &mut [(usize, usize, Vec<u8>)]) {
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
@@ -15,7 +16,7 @@ fn apply_reverse_splices(bytes: &mut Vec<u8>, edits: &mut [(usize, usize, Vec<u8
 fn group_header_indices(rs: &[super::Record]) -> Vec<usize> {
     document_record_indices(rs)
         .into_iter()
-        .filter(|&index| rs[index].kind == 0x07d0)
+        .filter(|&index| rs[index].kind == record_kind::GOBJ_HEADER)
         .collect()
 }
 
@@ -39,17 +40,17 @@ impl Document {
         for (start, object) in headers.into_iter().zip(objects) {
             let end = rs[start..]
                 .iter()
-                .position(|record| record.kind == 0x07d7)
+                .position(|record| record.kind == record_kind::GOBJ_END)
                 .map(|offset| start + offset)
                 .ok_or("Object group has no terminator")?;
             let marker = rs[start + 1..end]
                 .iter()
-                .find(|record| record.kind == 0x232e && record.data.is_empty());
+                .find(|record| record.kind == record_kind::GOBJ_AUX_FLAG && record.data.is_empty());
             match (object.arrow_selectable, marker) {
                 (true, Some(marker)) => edits.push((marker.start, marker.data.end, Vec::new())),
                 (false, None) => {
                     let mut encoded = Vec::new();
-                    put_record(&mut encoded, 0x232e, &[]);
+                    put_record(&mut encoded, record_kind::GOBJ_AUX_FLAG, &[]);
                     edits.push((rs[end].start, rs[end].start, encoded));
                 }
                 _ => {}
@@ -92,7 +93,7 @@ impl Document {
             let header_record = &rs[start_index];
             let end_index = rs[start_index..]
                 .iter()
-                .position(|record| record.kind == 0x07d7)
+                .position(|record| record.kind == record_kind::GOBJ_END)
                 .map(|offset| start_index + offset)
                 .ok_or("Split point group has no terminator")?;
             let mut header = header(0);
@@ -102,15 +103,15 @@ impl Document {
                 crate::style_records::set_visual_style(&mut header, style)?;
             }
             let mut replacement = Vec::new();
-            put_record(&mut replacement, 0x07d0, &header);
+            put_record(&mut replacement, record_kind::GOBJ_HEADER, &header);
             if let Some(label) = &object.label {
                 replacement
                     .extend_from_slice(&crate::text_records::encode_point_label_records(label));
             }
             let mut coordinates = point.x.to_le_bytes().to_vec();
             coordinates.extend_from_slice(&point.y.to_le_bytes());
-            put_record(&mut replacement, 0x0899, &coordinates);
-            put_record(&mut replacement, 0x07d7, &[]);
+            put_record(&mut replacement, record_kind::POINT_COORDS, &coordinates);
+            put_record(&mut replacement, record_kind::GOBJ_END, &[]);
             edits.push((header_record.start, rs[end_index].data.end, replacement));
         }
         apply_reverse_splices(&mut bytes, &mut edits);
@@ -123,7 +124,9 @@ impl Document {
         };
         let frame = u32::try_from(frame).map_err(|_| "Too many objects")?;
         let rs = records(&out)?;
-        if let Some(link) = document_records(&rs).find(|record| record.kind == 0x232d) {
+        if let Some(link) =
+            document_records(&rs).find(|record| record.kind == record_kind::MARKED_COORD_SYSTEM)
+        {
             if link.data.len() != 4 {
                 return Err("Invalid coordinate-system page link".into());
             }
@@ -131,11 +134,15 @@ impl Document {
         } else {
             let trailer = rs
                 .iter()
-                .find(|record| record.kind == 0x03e9)
+                .find(|record| record.kind == record_kind::PAGE_END)
                 .ok_or("Missing document trailer")?
                 .start;
             let mut link = Vec::new();
-            put_record(&mut link, 0x232d, &frame.to_le_bytes());
+            put_record(
+                &mut link,
+                record_kind::MARKED_COORD_SYSTEM,
+                &frame.to_le_bytes(),
+            );
             out.splice(trailer..trailer, link);
         }
         Ok(out)
@@ -155,7 +162,7 @@ impl Document {
         }
         let rs = records(&out)?;
         let styles: Vec<_> = document_records(&rs)
-            .filter(|record| record.kind == 0x04b3)
+            .filter(|record| record.kind == record_kind::TEXT_STYLE)
             .collect();
         if styles.iter().any(|record| {
             record.data.len() >= 4 && out[record.data.start + 2..record.data.start + 4] == [14, 0]
@@ -167,13 +174,15 @@ impl Document {
         let mut style = Vec::new();
         put_record(
             &mut style,
-            0x04b3,
+            record_kind::TEXT_STYLE,
             &[0, 0, 14, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
         );
         let anchor = styles
             .last()
             .copied()
-            .or_else(|| document_records(&rs).find(|record| record.kind == 0x04b1))
+            .or_else(|| {
+                document_records(&rs).find(|record| record.kind == record_kind::FONT_FAMILY)
+            })
             .ok_or("Missing page style records")?;
         let at = anchor.data.end + anchor.data.len() % 2;
         out.splice(at..at, style);
@@ -184,7 +193,10 @@ impl Document {
             return Err("Selected page is outside this document".into());
         }
         let rs = records(&bytes)?;
-        let Some(record) = rs.iter().find(|record| record.kind == 0x0384) else {
+        let Some(record) = rs
+            .iter()
+            .find(|record| record.kind == record_kind::DOC_HEADER)
+        else {
             return if self.active_page == 0 {
                 Ok(bytes)
             } else {
@@ -228,13 +240,13 @@ impl Document {
         let mut objects = objects.into_iter();
         let mut current = None;
         for record in document_records(&rs) {
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 current = Some(
                     objects
                         .next()
                         .ok_or("Object group count mismatch in patch_measurement_precisions")?,
                 );
-            } else if record.kind == 0x0903 {
+            } else if record.kind == record_kind::AXIS_FORMAT {
                 if let Some(object) = current
                     && !matches!(object.kind, Kind::Unsupported(_))
                 {
@@ -258,7 +270,7 @@ impl Document {
                             .copy_from_slice(&precision.to_le_bytes());
                     }
                 }
-            } else if record.kind == 0x090d {
+            } else if record.kind == record_kind::TABLE_LAYOUT {
                 if let Some(object) = current
                     && matches!(object.kind, Kind::IterationValues(..))
                     && let Some(anchor) = object.measurement_anchor
@@ -271,7 +283,7 @@ impl Document {
                     bytes[record.data.start + 14..record.data.start + 16]
                         .copy_from_slice(&anchor.1.to_le_bytes());
                 }
-            } else if record.kind == 0x07d7 {
+            } else if record.kind == record_kind::GOBJ_END {
                 current = None;
             }
         }
@@ -296,7 +308,7 @@ impl Document {
         }
         let entries = records(&bytes)?;
         if let Some(marker) = document_records(&entries)
-            .find(|record| record.kind == 0x2328 && record.data.len() == 4)
+            .find(|record| record.kind == record_kind::LAST_MOVED_OBJECT && record.data.len() == 4)
         {
             bytes[marker.data.clone()].copy_from_slice(&(id as u32).to_le_bytes());
         }
@@ -310,7 +322,7 @@ impl Document {
     ) -> Result<u16, String> {
         let entries = records(&self.original)?;
         let count = document_records(&entries)
-            .filter(|record| record.kind == 0x04b3)
+            .filter(|record| record.kind == record_kind::TEXT_STYLE)
             .count();
         let mut known = (0..count)
             .map(|index| text_style_records::decode_font_state_at(&self.original, index).ok())
@@ -372,11 +384,11 @@ impl Document {
         }
         let rs = records(&bytes)?;
         let last_family = document_records(&rs)
-            .filter(|record| record.kind == 0x04b1)
+            .filter(|record| record.kind == record_kind::FONT_FAMILY)
             .last()
             .ok_or("Missing font family table")?;
         let style_records = document_records(&rs)
-            .filter(|record| record.kind == 0x04b3)
+            .filter(|record| record.kind == record_kind::TEXT_STYLE)
             .collect::<Vec<_>>();
         style_records.last().ok_or("Missing font style table")?;
         let mut known = (0..style_records.len())
@@ -394,7 +406,7 @@ impl Document {
                 return Err("Too many font families".into());
             }
             let payload = text_style_records::encode_font_family_payload(family)?;
-            put_record(&mut appended_families, 0x04b1, &payload);
+            put_record(&mut appended_families, record_kind::FONT_FAMILY, &payload);
             families.push(family.clone());
         }
         for (ordinal, _, style) in overrides {
@@ -407,7 +419,7 @@ impl Document {
                         return Err("Too many font families".into());
                     }
                     let payload = text_style_records::encode_font_family_payload(&style.family)?;
-                    put_record(&mut appended_families, 0x04b1, &payload);
+                    put_record(&mut appended_families, record_kind::FONT_FAMILY, &payload);
                     families.push(style.family.clone());
                     index
                 };
@@ -432,7 +444,7 @@ impl Document {
                     let template = &bytes[style_records[family_template].data.clone()];
                     let mut payload = text_style_records::encode_style_payload(template, style)?;
                     payload[..2].copy_from_slice(&(family_index as u16).to_le_bytes());
-                    put_record(&mut appended, 0x04b3, &payload);
+                    put_record(&mut appended, record_kind::TEXT_STYLE, &payload);
                     known.push(Some(style.clone()));
                     index
                 };
@@ -445,7 +457,7 @@ impl Document {
         if !appended.is_empty() {
             let rs = records(&bytes)?;
             let last = document_records(&rs)
-                .filter(|record| record.kind == 0x04b3)
+                .filter(|record| record.kind == record_kind::TEXT_STYLE)
                 .last()
                 .ok_or("Missing font style table")?;
             let insert_at = last.data.end + last.data.len() % 2;
@@ -454,23 +466,31 @@ impl Document {
         let rs = records(&bytes)?;
         let starts = document_record_indices(&rs)
             .into_iter()
-            .filter(|&index| rs[index].kind == 0x07d0)
+            .filter(|&index| rs[index].kind == record_kind::GOBJ_HEADER)
             .collect::<Vec<_>>();
         for (ordinal, index) in targets {
             let start = *starts.get(ordinal).ok_or("Missing styled text object")?;
             let group = rs[start + 1..]
                 .iter()
-                .take_while(|record| record.kind != 0x07d7)
+                .take_while(|record| record.kind != record_kind::GOBJ_END)
                 .collect::<Vec<_>>();
-            if !group
-                .iter()
-                .any(|record| matches!(record.kind, 0x08fc | 0x07d5 | 0x0903 | 0x0907 | 0x090d))
-            {
+            if !group.iter().any(|record| {
+                matches!(
+                    record.kind,
+                    record_kind::RICH_TEXT
+                        | record_kind::GOBJ_LABEL
+                        | record_kind::AXIS_FORMAT
+                        | record_kind::CALCULATION_PAYLOAD
+                        | record_kind::TABLE_LAYOUT
+                )
+            }) {
                 return Err("Font style target has no text".into());
             }
             let reference = group
                 .iter()
-                .find(|record| record.kind == 0x07d8 && record.data.len() == 2)
+                .find(|record| {
+                    record.kind == record_kind::GOBJ_LABEL_STYLE && record.data.len() == 2
+                })
                 .ok_or("Missing free-text font reference")?;
             bytes[reference.data.clone()].copy_from_slice(&index.to_le_bytes());
         }
@@ -479,7 +499,7 @@ impl Document {
     pub(super) fn patch_trace_flags(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         let entries = records(&bytes)?;
         let mut objects = self.objects.iter().filter(|o| !o.deleted);
-        for record in document_records(&entries).filter(|r| r.kind == 0x07d0) {
+        for record in document_records(&entries).filter(|r| r.kind == record_kind::GOBJ_HEADER) {
             let object = objects
                 .next()
                 .ok_or("Object group count mismatch in patch_trace_flags")?;
@@ -515,13 +535,13 @@ impl Document {
         let mut objects = self.objects.iter().filter(|o| !o.deleted);
         let mut current = None;
         for record in document_records(&rs) {
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 current = Some(
                     objects
                         .next()
                         .ok_or("Object group count mismatch in patch_iteration_properties")?,
                 );
-            } else if record.kind == 0x090a
+            } else if record.kind == record_kind::ITERATION_DISPLAY
                 && let Some(object) = current
                 && matches!(
                     object.kind,
@@ -575,7 +595,7 @@ impl Document {
         let mut constraints = 0;
         let mut ranges = 0;
         for record in document_records(&rs) {
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 current = Some(
                     objects
                         .next()
@@ -585,7 +605,7 @@ impl Document {
                 && let Kind::SampledImage(definition) = &object.kind
             {
                 match record.kind {
-                    0x07d3 => {
+                    record_kind::GOBJ_CONSTRAINT => {
                         let payload = bytes
                             .get_mut(record.data.clone())
                             .filter(|payload| {
@@ -595,7 +615,7 @@ impl Document {
                         payload[4..12].copy_from_slice(&definition.resolution().to_le_bytes());
                         constraints += 1;
                     }
-                    0x0902 => {
+                    record_kind::PLOT_RANGE => {
                         bytes
                             .get_mut(record.data.clone())
                             .filter(|payload| payload.len() == 40)
@@ -621,7 +641,8 @@ impl Document {
             .filter(|object| !object.deleted)
             .collect();
         let mut ordinal = 0;
-        for record in document_records(&rs).filter(|record| record.kind == 0x07d0) {
+        for record in document_records(&rs).filter(|record| record.kind == record_kind::GOBJ_HEADER)
+        {
             let object = survivors
                 .get(ordinal)
                 .ok_or("Object group count mismatch in patch_visual_styles")?;
@@ -696,11 +717,11 @@ impl Document {
         }
         for index in document_record_indices(&rs) {
             let record = &rs[index];
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 ordinal += 1;
                 current_group = Some(index);
             }
-            if record.kind != 0x07d7 {
+            if record.kind != record_kind::GOBJ_END {
                 continue;
             }
             let start_index = current_group
@@ -721,7 +742,7 @@ impl Document {
             if let Some((interval, samples)) = locus_range {
                 let range = group
                     .iter()
-                    .find(|record| record.kind == 0x0902)
+                    .find(|record| record.kind == record_kind::PLOT_RANGE)
                     .ok_or("Missing saved locus range")?;
                 let original = &bytes[range.data.clone()];
                 if original.len() != 40
@@ -737,7 +758,7 @@ impl Document {
                 payload[16..20].copy_from_slice(&samples.to_le_bytes());
                 if payload != original {
                     let mut replacement = Vec::new();
-                    put_record(&mut replacement, 0x0902, &payload);
+                    put_record(&mut replacement, record_kind::PLOT_RANGE, &payload);
                     edits.push((range.start, range.data.end, replacement));
                 }
                 continue;
@@ -745,7 +766,7 @@ impl Document {
             if let Kind::FunctionPlot(_, _, min, max, samples, mode) = object.kind {
                 let range = group
                     .iter()
-                    .find(|record| record.kind == 0x0902)
+                    .find(|record| record.kind == record_kind::PLOT_RANGE)
                     .ok_or("Missing saved plot range")?;
                 let original = &bytes[range.data.clone()];
                 let presentation = object
@@ -762,7 +783,7 @@ impl Document {
                     payload[24] = u8::from(presentation.discrete);
                     payload[32] = u8::from(presentation.show_arrows_and_endpoints);
                     let mut replacement = Vec::new();
-                    put_record(&mut replacement, 0x0902, &payload);
+                    put_record(&mut replacement, record_kind::PLOT_RANGE, &payload);
                     edits.push((
                         range.start,
                         range.data.end + original.len() % 2,
@@ -775,7 +796,7 @@ impl Document {
                 let polar = mode == PlotPointsMode::Polar;
                 let range = group
                     .iter()
-                    .find(|record| record.kind == 0x0902)
+                    .find(|record| record.kind == record_kind::PLOT_RANGE)
                     .ok_or("Missing saved plot range")?;
                 let original = &bytes[range.data.clone()];
                 let presentation = object
@@ -792,7 +813,7 @@ impl Document {
                     payload[24] = u8::from(presentation.discrete);
                     payload[32] = u8::from(presentation.show_arrows_and_endpoints);
                     let mut replacement = Vec::new();
-                    put_record(&mut replacement, 0x0902, &payload);
+                    put_record(&mut replacement, record_kind::PLOT_RANGE, &payload);
                     edits.push((
                         range.start,
                         range.data.end + original.len() % 2,
@@ -807,7 +828,7 @@ impl Document {
             {
                 let record = group
                     .iter()
-                    .find(|record| record.kind == 0x0907)
+                    .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
                     .ok_or("Missing saved function expression")?;
                 let original = &bytes[record.data.clone()];
                 let count = self
@@ -862,11 +883,15 @@ impl Document {
             if let Kind::ReferencedText { text, .. } = &object.kind {
                 let rich = group
                     .iter()
-                    .find(|r| r.kind == 0x08fc)
+                    .find(|r| r.kind == record_kind::RICH_TEXT)
                     .ok_or("Missing referenced caption payload")?;
                 if bytes[rich.data.clone()] != *text.rich_bytes() {
                     let mut replacement = Vec::new();
-                    super::records::put_record(&mut replacement, 0x08fc, text.rich_bytes());
+                    super::records::put_record(
+                        &mut replacement,
+                        record_kind::RICH_TEXT,
+                        text.rich_bytes(),
+                    );
                     edits.push((rich.start, rich.data.end + rich.data.len() % 2, replacement));
                 }
                 continue;
@@ -875,11 +900,11 @@ impl Document {
                 let header = &group[0];
                 let rich = group
                     .iter()
-                    .find(|r| r.kind == 0x08fc)
+                    .find(|r| r.kind == record_kind::RICH_TEXT)
                     .ok_or("Missing free-text payload")?;
                 let bbox = group
                     .iter()
-                    .find(|r| r.kind == 0x0898)
+                    .find(|r| r.kind == record_kind::TEXT_RECT)
                     .ok_or("Missing free-text box")?;
                 if bytes[header.data.clone()] == text_object::LEGACY_TEXT_HEADER
                     && object
@@ -890,7 +915,7 @@ impl Document {
                     let mut replacement = Vec::new();
                     put_record(
                         &mut replacement,
-                        0x07d0,
+                        record_kind::GOBJ_HEADER,
                         &text_object::modern_text_header(
                             object.visible,
                             object.presentation_suppressed,
@@ -915,21 +940,21 @@ impl Document {
                     };
                     if bytes[rich.data.clone()] != new_rich {
                         let mut rich_record = Vec::new();
-                        put_record(&mut rich_record, 0x08fc, &new_rich);
+                        put_record(&mut rich_record, record_kind::RICH_TEXT, &new_rich);
                         edits.push((rich.start, rich.data.end + rich.data.len() % 2, rich_record));
                     }
                     if bytes[bbox.data.clone()] != new_bbox {
                         let mut box_record = Vec::new();
-                        put_record(&mut box_record, 0x0898, &new_bbox);
+                        put_record(&mut box_record, record_kind::TEXT_RECT, &new_bbox);
                         edits.push((bbox.start, bbox.data.end + bbox.data.len() % 2, box_record));
                     }
                 }
             }
             if let Some(label) = &object.label {
-                if let Some(old) = group.iter().find(|r| r.kind == 0x07d5) {
+                if let Some(old) = group.iter().find(|r| r.kind == record_kind::GOBJ_LABEL) {
                     if bytes[old.data.clone()] != *label.payload() {
                         let mut replacement = Vec::new();
-                        put_record(&mut replacement, 0x07d5, label.payload());
+                        put_record(&mut replacement, record_kind::GOBJ_LABEL, label.payload());
                         edits.push((old.start, old.data.end + old.data.len() % 2, replacement));
                     }
                 } else {
@@ -939,12 +964,12 @@ impl Document {
                     {
                         group
                             .iter()
-                            .find(|item| item.kind == 0x07d8)
+                            .find(|item| item.kind == record_kind::GOBJ_LABEL_STYLE)
                             .map(|item| item.start)
                             .or_else(|| {
                                 group
                                     .iter()
-                                    .find(|item| item.kind == 0x07d7)
+                                    .find(|item| item.kind == record_kind::GOBJ_END)
                                     .map(|item| item.start)
                             })
                             .unwrap_or(record.start)
@@ -957,7 +982,12 @@ impl Document {
                     {
                         group
                             .iter()
-                            .find(|item| matches!(item.kind, 0x07d8 | 0x232e))
+                            .find(|item| {
+                                matches!(
+                                    item.kind,
+                                    record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_AUX_FLAG
+                                )
+                            })
                             .map_or(record.start, |item| item.start)
                     } else if matches!(
                         object.kind,
@@ -974,7 +1004,7 @@ impl Document {
                     ) {
                         group
                             .iter()
-                            .find(|record| record.kind == 0x07d8)
+                            .find(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
                             .map_or(record.start, |font| font.start)
                     } else {
                         group[0].data.end + group[0].data.len() % 2
@@ -982,9 +1012,12 @@ impl Document {
                     edits.push((
                         insertion,
                         insertion,
-                        if group.iter().any(|record| record.kind == 0x07d8) {
+                        if group
+                            .iter()
+                            .any(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
+                        {
                             let mut label_record = Vec::new();
-                            put_record(&mut label_record, 0x07d5, label.payload());
+                            put_record(&mut label_record, record_kind::GOBJ_LABEL, label.payload());
                             label_record
                         } else {
                             crate::text_records::encode_point_label_records(label)

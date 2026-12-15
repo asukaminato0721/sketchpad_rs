@@ -1,3 +1,4 @@
+use sketchpad_format::record_kind;
 // Native's generic Polygon subtype 15 is an imported wire identity, not a
 // vertex-count encoding. Keep canonical identities for newly authored sources.
 pub(super) fn polygon_constraint_subtype(
@@ -184,25 +185,27 @@ fn mapped_iteration_internal_label(payload: &[u8]) -> bool {
 /// Structural saves may retain complete registered tool canvases unchanged.
 /// Their local object IDs and opaque auxiliary records are never drawing IDs.
 pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Record]) -> bool {
-    if !entries
-        .iter()
-        .any(|record| matches!(record.kind, 0x03ea | 0x03eb))
-    {
+    if !entries.iter().any(|record| {
+        matches!(
+            record.kind,
+            record_kind::TOOL_CANVAS_START | record_kind::TOOL_CANVAS_END
+        )
+    }) {
         return true;
     }
     for (index, record) in entries.iter().enumerate() {
-        if record.kind == 0x03ea
+        if record.kind == record_kind::TOOL_CANVAS_START
             && !index
                 .checked_sub(1)
                 .and_then(|previous| entries.get(previous))
-                .is_some_and(|previous| previous.kind == 0x0386)
+                .is_some_and(|previous| previous.kind == record_kind::PAGE_SHELL_START)
         {
             return false;
         }
-        if record.kind == 0x03eb
-            && !entries
-                .get(index + 1)
-                .is_some_and(|next| next.kind == 0x0387 && next.data.is_empty())
+        if record.kind == record_kind::TOOL_CANVAS_END
+            && !entries.get(index + 1).is_some_and(|next| {
+                next.kind == record_kind::TOOL_SHELL_END && next.data.is_empty()
+            })
         {
             return false;
         }
@@ -216,20 +219,20 @@ pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Rec
     let mut pages = 0usize;
     for record in entries {
         match record.kind {
-            0x03e8 => {
+            record_kind::PAGE_START => {
                 if drawing_open || group_open || tool_expected.is_some() {
                     return false;
                 }
                 drawing_open = true;
                 pages += 1;
             }
-            0x03e9 => {
+            record_kind::PAGE_END => {
                 if !drawing_open || group_open || tool_expected.is_some() {
                     return false;
                 }
                 drawing_open = false;
             }
-            0x03ea => {
+            record_kind::TOOL_CANVAS_START => {
                 if drawing_open || group_open || tool_expected.is_some() || record.data.len() != 36
                 {
                     return false;
@@ -238,7 +241,7 @@ pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Rec
                 tool_objects = 0;
                 tool_inputs = false;
             }
-            0x03eb => {
+            record_kind::TOOL_CANVAS_END => {
                 if group_open
                     || !tool_inputs
                     || !record.data.is_empty()
@@ -249,7 +252,7 @@ pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Rec
                 tool_expected = None;
                 tools += 1;
             }
-            0x07d0 => {
+            record_kind::GOBJ_HEADER => {
                 if group_open
                     || (!drawing_open && tool_expected.is_none())
                     || (tool_expected.is_some() && !matches!(record.data.len(), 16 | 28))
@@ -261,13 +264,13 @@ pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Rec
                     tool_objects += 1;
                 }
             }
-            0x07d7 => {
+            record_kind::GOBJ_END => {
                 if !group_open || !record.data.is_empty() {
                     return false;
                 }
                 group_open = false;
             }
-            0x04b4 if tool_expected.is_some() => {
+            record_kind::TOOL_GIVENS if tool_expected.is_some() => {
                 let payload = &bytes[record.data.clone()];
                 if group_open
                     || tool_inputs
@@ -287,7 +290,7 @@ pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Rec
                 }
                 tool_inputs = true;
             }
-            0x07d2 if tool_expected.is_some() => {
+            record_kind::GOBJ_PARENTS if tool_expected.is_some() => {
                 let payload = &bytes[record.data.clone()];
                 if !group_open
                     || payload.len() < 4
@@ -313,7 +316,9 @@ pub(super) fn registered_tool_structure_safe(bytes: &[u8], entries: &[super::Rec
     if tools == 0 {
         return true;
     }
-    let mut headers = entries.iter().filter(|record| record.kind == 0x0384);
+    let mut headers = entries
+        .iter()
+        .filter(|record| record.kind == record_kind::DOC_HEADER);
     let Some(header) = headers.next() else {
         return false;
     };
@@ -343,14 +348,23 @@ impl Document {
     ) -> Result<Self, String> {
         let rs = records(b)?;
         if !tool_inputs.is_empty() {
-            if rs
+            if rs.iter().any(|record| {
+                matches!(
+                    record.kind,
+                    record_kind::TOOL_CANVAS_START | record_kind::TOOL_CANVAS_END
+                )
+            }) || rs
                 .iter()
-                .any(|record| matches!(record.kind, 0x03ea | 0x03eb))
-                || rs.iter().filter(|record| record.kind == 0x03e8).count() != 1
+                .filter(|record| record.kind == record_kind::PAGE_START)
+                .count()
+                != 1
             {
                 return Err("Tool input context requires one isolated canvas".into());
             }
-            let headers: Vec<_> = rs.iter().filter(|record| record.kind == 0x07d0).collect();
+            let headers: Vec<_> = rs
+                .iter()
+                .filter(|record| record.kind == record_kind::GOBJ_HEADER)
+                .collect();
             for (&id, input) in tool_inputs {
                 let header = id
                     .checked_sub(1)
@@ -375,7 +389,8 @@ impl Document {
             .filter_map(|(title, _, _)| title.map(|index| rs[index].start))
             .collect();
         let page_names: Vec<_> = title_slots.into_iter().map(|(_, _, name)| name).collect();
-        let has_picture_resource = document_records(&rs).any(|record| record.kind == 0x0514);
+        let has_picture_resource =
+            document_records(&rs).any(|record| record.kind == record_kind::PICTURE_RESOURCE);
         let image_file = has_picture_resource
             .then(|| ImageFile::parse(b))
             .transpose()
@@ -416,18 +431,22 @@ impl Document {
             has_picture_resource && !image_file.as_ref().is_some_and(ImageFile::can_edit);
         let baseline_records = records(include_bytes!("../../../../assets/point_template.gsp"))?;
         let angle_unit_radians = document_records(&rs)
-            .find(|record| record.kind == 0x273a && record.data.len() == 2)
+            .find(|record| record.kind == record_kind::ANGLE_UNIT_PREF && record.data.len() == 2)
             .is_some_and(|record| b[record.data.clone()] == [0, 0]);
         let safe_outside: BTreeSet<u32> = baseline_records
             .iter()
             .map(|record| record.kind)
-            .chain([0x2328, 0x232d, 0x2331])
+            .chain([
+                record_kind::LAST_MOVED_OBJECT,
+                record_kind::MARKED_COORD_SYSTEM,
+                record_kind::CUSTOM_TRANSFORM,
+            ])
             .collect();
         let text_style_count = document_records(&rs)
-            .filter(|record| record.kind == 0x04b3)
+            .filter(|record| record.kind == record_kind::TEXT_STYLE)
             .count();
         let font_family_count = document_records(&rs)
-            .filter(|record| record.kind == 0x04b1)
+            .filter(|record| record.kind == record_kind::FONT_FAMILY)
             .count();
         // Old Windows Chinese sketches use code page 936 for every short-header
         // free-text object. Detect the document cohort from an unambiguously
@@ -435,21 +454,21 @@ impl Document {
         // (for example GBK `CA B1`, "时") use the same encoding.
         let legacy_gbk_text = rs.iter().enumerate().any(|(index, record)| {
             document_indices.contains(&index)
-                && record.kind == 0x07d0
+                && record.kind == record_kind::GOBJ_HEADER
                 && b[record.data.clone()] == text_object::LEGACY_TEXT_HEADER
                 && rs
                     .get(index + 1..)
                     .into_iter()
                     .flatten()
-                    .take_while(|record| record.kind != 0x07d7)
-                    .find(|record| record.kind == 0x08fc)
+                    .take_while(|record| record.kind != record_kind::GOBJ_END)
+                    .find(|record| record.kind == record_kind::RICH_TEXT)
                     .is_some_and(|rich| {
                         text_object::rich_text_requires_legacy_gbk(&b[rich.data.clone()])
                     })
         });
         let mut objects: Vec<Object> = Vec::new();
         let total_pages = document_records(&rs)
-            .filter(|record| record.kind == 0x3e8)
+            .filter(|record| record.kind == record_kind::PAGE_START)
             .count();
         let mut i = 0;
         let mut safe = registered_tool_structure_safe(b, &rs);
@@ -463,7 +482,7 @@ impl Document {
                 i += 1;
                 continue;
             }
-            if rs[i].kind == 0x3e8 {
+            if rs[i].kind == record_kind::PAGE_START {
                 if page_count > 0 {
                     page += 1;
                     page_base = objects.len();
@@ -475,10 +494,11 @@ impl Document {
                 i += 1;
                 continue;
             }
-            if rs[i].kind != 0x7d0 {
+            if rs[i].kind != record_kind::GOBJ_HEADER {
                 if !safe_outside.contains(&rs[i].kind)
                     && !title_offsets.contains(&rs[i].start)
-                    && !(rs[i].kind == 0x0514 && recognized_picture_resources)
+                    && !(rs[i].kind == record_kind::PICTURE_RESOURCE
+                        && recognized_picture_resources)
                 {
                     safe = false;
                 }
@@ -628,58 +648,58 @@ impl Document {
             let mut text_box: Option<Vec<u8>> = None;
             let mut text_style = false;
             i += 1;
-            while i < rs.len() && rs[i].kind != 0x7d7 {
+            while i < rs.len() && rs[i].kind != record_kind::GOBJ_END {
                 let r = &rs[i];
                 let d = &b[r.data.clone()];
                 if matches!(code, 52 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 87) {
                     graph_records.push((r.kind, d.to_vec()));
                 }
-                if matches!(code, 0 | 71 | 78 | 122) && r.kind == 0x0907 {
+                if matches!(code, 0 | 71 | 78 | 122) && r.kind == record_kind::CALCULATION_PAYLOAD {
                     function_expression = Some(d.to_vec());
                 }
-                if matches!(code, 72 | 126 | 127) && r.kind == 0x0902 {
+                if matches!(code, 72 | 126 | 127) && r.kind == record_kind::PLOT_RANGE {
                     function_range = Some(d.to_vec());
                 }
-                if matches!(code, 35 | 96 | 97 | 102) && r.kind == 0x0902 {
+                if matches!(code, 35 | 96 | 97 | 102) && r.kind == record_kind::PLOT_RANGE {
                     locus_range = Some(d.to_vec());
                 }
-                if matches!(code, 76 | 89) && r.kind == 0x090a {
+                if matches!(code, 76 | 89) && r.kind == record_kind::ITERATION_DISPLAY {
                     iteration_definition = Some(d.to_vec());
                 }
-                if angle_marker_label && r.kind == 0x090e && d.len() == 12 {
+                if angle_marker_label && r.kind == record_kind::ANGLE_MARKER && d.len() == 12 {
                     angle_marker_style = Some(super::AngleMarkerStyle {
                         arrow: d[2] != 0,
                         opacity: u16::from_le_bytes([h[16], h[17]]),
                     });
                 }
                 match r.kind {
-                    0x07d5 if image_internal_label => {
+                    record_kind::GOBJ_LABEL if image_internal_label => {
                         if !crate::image_records::internal_image_label(d) {
                             safe = false;
                         }
                     }
-                    0x07d5 if internal_iteration_label => {
+                    record_kind::GOBJ_LABEL if internal_iteration_label => {
                         if !mapped_iteration_internal_label(d) {
                             safe = false;
                         }
                     }
-                    0x07d5 if locus_internal_label => {
+                    record_kind::GOBJ_LABEL if locus_internal_label => {
                         if LabelAux::parse(d).is_err() {
                             safe = false;
                         }
                     }
-                    0x07d5 if table_internal_label => {
+                    record_kind::GOBJ_LABEL if table_internal_label => {
                         // TableGroup owns the caption semantics and validates
                         // the complete record layout below.
                         if LabelAux::parse(d).is_err() {
                             safe = false;
                         }
                     }
-                    0x07d5 if referenced_caption => match LabelAux::parse(d) {
+                    record_kind::GOBJ_LABEL if referenced_caption => match LabelAux::parse(d) {
                         Ok(value) => label = Some(value),
                         Err(_) => safe = false,
                     },
-                    0x07d5
+                    record_kind::GOBJ_LABEL
                         if matches!(code, 0 | 15 | 78 | 92)
                             || (code == 71 && h[6..10] == [11, 0, 57, 0])
                             || labeled_shape
@@ -706,9 +726,9 @@ impl Document {
                             Err(_) => safe = false,
                         }
                     }
-                    0x08fc if code == 0 => rich_text = Some(d.to_vec()),
-                    0x0898 if code == 0 => text_box = Some(d.to_vec()),
-                    0x07d8
+                    record_kind::RICH_TEXT if code == 0 => rich_text = Some(d.to_vec()),
+                    record_kind::TEXT_RECT if code == 0 => text_box = Some(d.to_vec()),
+                    record_kind::GOBJ_LABEL_STYLE
                         if matches!(code, 0 | 15 | 78 | 92)
                             || (code == 71 && h[6..10] == [11, 0, 57, 0])
                             || labeled_shape
@@ -734,14 +754,14 @@ impl Document {
                             safe = false;
                         }
                     }
-                    0x899 if d.len() == 16 => {
+                    record_kind::POINT_COORDS if d.len() == 16 => {
                         point = Some(Point {
                             x: f64_at(d, 0),
                             y: f64_at(d, 8),
                         });
                         point_offset = Some(r.data.start);
                     }
-                    0x0903
+                    record_kind::AXIS_FORMAT
                         if matches!(
                             code,
                             36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 46 | 47 | 120
@@ -800,13 +820,13 @@ impl Document {
                                 Some(u16::from_le_bytes(d[28..30].try_into().unwrap()));
                         }
                     }
-                    0x090d if code == 92 && d.len() == 28 => {
+                    record_kind::TABLE_LAYOUT if code == 92 && d.len() == 28 => {
                         measurement_anchor = Some((
                             i16::from_le_bytes(d[12..14].try_into().unwrap()),
                             i16::from_le_bytes(d[14..16].try_into().unwrap()),
                         ));
                     }
-                    0x0903
+                    record_kind::AXIS_FORMAT
                         if matches!(code, 65 | 66 | 86 | 87 | 94 | 124 | 125) && d.len() == 32 =>
                     {
                         let precision = u16::from_le_bytes(d[28..30].try_into().unwrap());
@@ -814,7 +834,7 @@ impl Document {
                             measurement_precision = Some(precision);
                         }
                     }
-                    0x07d8 if numeric_label => {
+                    record_kind::GOBJ_LABEL_STYLE if numeric_label => {
                         measurement_style = d.len() == 2
                             && (usize::from(u16::from_le_bytes([d[0], d[1]])) < text_style_count
                                 || u16::from_le_bytes([d[0], d[1]])
@@ -830,35 +850,35 @@ impl Document {
                             safe = false;
                         }
                     }
-                    0x7d3 if code == 98 => {
+                    record_kind::GOBJ_CONSTRAINT if code == 98 => {
                         curve_constraint_count += 1;
                         constraint_payload = Some((d.to_vec(), r.data.start));
                     }
-                    0x7d3 if code == 96 => {
+                    record_kind::GOBJ_CONSTRAINT if code == 96 => {
                         constraint_payload = Some((d.to_vec(), r.data.start));
                     }
-                    0x7d3 if matches!(code, 11 | 12 | 13 | 14 | 93) => {
+                    record_kind::GOBJ_CONSTRAINT if matches!(code, 11 | 12 | 13 | 14 | 93) => {
                         // Bounded arc intersections have references only.
                         constraint_payload = Some((d.to_vec(), r.data.start));
                     }
-                    0x7d3 if code == 33 && h[6..10] == [1, 0, 89, 0] => {
+                    record_kind::GOBJ_CONSTRAINT if code == 33 && h[6..10] == [1, 0, 89, 0] => {
                         // Inherited mapped-point dilation has references only;
                         // retain every payload length so malformed operands reject.
                         constraint_payload = Some((d.to_vec(), r.data.start));
                         safe = false;
                     }
-                    0x7d3 if code == 16 => {
+                    record_kind::GOBJ_CONSTRAINT if code == 16 => {
                         // Proved vector packets have references only. Retain
                         // unproved payloads for strict typing without treating
                         // an otherwise unsupported record as safe structure.
                         constraint_payload = Some((d.to_vec(), r.data.start));
                         safe = false;
                     }
-                    0x7d3 if code == 15 => {
+                    record_kind::GOBJ_CONSTRAINT if code == 15 => {
                         point_curve_constraint_count += 1;
                         constraint_payload = Some((d.to_vec(), r.data.start));
                     }
-                    0x7d3
+                    record_kind::GOBJ_CONSTRAINT
                         if matches!(
                             code,
                             15 | 17
@@ -883,7 +903,9 @@ impl Document {
                     {
                         constraint_payload = Some((d.to_vec(), r.data.start));
                     }
-                    0x7d2 | 0x7d3 if d.len() >= 4 && (d.len() - 4).is_multiple_of(4) => {
+                    record_kind::GOBJ_PARENTS | record_kind::GOBJ_CONSTRAINT
+                        if d.len() >= 4 && (d.len() - 4).is_multiple_of(4) =>
+                    {
                         let n = u32_at(d, 0) as usize;
                         if n == (d.len() - 4) / 4 {
                             refs = (0..n)
@@ -896,37 +918,37 @@ impl Document {
                     }
                     _ => {}
                 }
-                if numeric_label && r.kind == 0x0903 && d.len() == 32 {
+                if numeric_label && r.kind == record_kind::AXIS_FORMAT && d.len() == 32 {
                     measurement_anchor = Some((
                         i16::from_le_bytes(d[12..14].try_into().unwrap()),
                         i16::from_le_bytes(d[14..16].try_into().unwrap()),
                     ));
                 }
-                if !matches!(r.kind, 0x899 | 0x7d2 | 0x7d3)
-                    && !(r.kind == 0x232e && d.is_empty())
+                if !matches!(r.kind, record_kind::POINT_COORDS | record_kind::GOBJ_PARENTS | record_kind::GOBJ_CONSTRAINT)
+                    && !(r.kind == record_kind::GOBJ_AUX_FLAG && d.is_empty())
                     && !(code == 0
-                        && matches!(r.kind, 0x07d5 | 0x07d8 | 0x08fc | 0x0898 | 0x0906 | 0x08a2))
+                        && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::RICH_TEXT | record_kind::TEXT_RECT | record_kind::ACTION_PAYLOAD | record_kind::ACTION_BUTTON_ANCHOR))
                     && !((matches!(code, 15 | 92) || (code == 71 && h[6..10] == [11, 0, 57, 0]))
-                        && matches!(r.kind, 0x07d5 | 0x07d8))
+                        && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
                     && !((labeled_shape || arc_label || numeric_label || angle_marker_label)
-                        && matches!(r.kind, 0x07d5 | 0x07d8))
-                    && !(image_internal_label && r.kind == 0x07d5)
-                    && !(internal_iteration_label && r.kind == 0x07d5)
-                    && !(locus_internal_label && matches!(r.kind, 0x07d5 | 0x07d8))
+                        && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
+                    && !(image_internal_label && r.kind == record_kind::GOBJ_LABEL)
+                    && !(internal_iteration_label && r.kind == record_kind::GOBJ_LABEL)
+                    && !(locus_internal_label && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
                     && !(matches!(
                         code,
                         36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 46 | 47 | 120
-                    ) && matches!(r.kind, 0x0903 | 0x07d8))
+                    ) && matches!(r.kind, record_kind::AXIS_FORMAT | record_kind::GOBJ_LABEL_STYLE))
                     && !(matches!(code, 52 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 87)
-                        && matches!(r.kind, 0x0905 | 0x0904 | 0x0903 | 0x07d5 | 0x07d8))
+                        && matches!(r.kind, record_kind::GRAPH_UNIT | record_kind::GRID_STYLE | record_kind::AXIS_FORMAT | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
                     && !(matches!(code, 49 | 65 | 66 | 86 | 124 | 125)
-                        && matches!(r.kind, 0x08fc | 0x0903 | 0x07d8))
-                    && !(matches!(code, 50 | 51 | 94) && matches!(r.kind, 0x08fc | 0x0903 | 0x07d8))
-                    && !(code == 62 && matches!(r.kind, 0x0906 | 0x07d5 | 0x07d8))
-                    && !(matches!(code, 0 | 71) && matches!(r.kind, 0x0907 | 0x08a3))
-                    && !(code == 122 && matches!(r.kind, 0x0907 | 0x07d5 | 0x07d8))
-                    && !(matches!(code, 48 | 78) && matches!(r.kind, 0x0907 | 0x07d8))
-                    && !(derivative_label && r.kind == 0x07d5)
+                        && matches!(r.kind, record_kind::RICH_TEXT | record_kind::AXIS_FORMAT | record_kind::GOBJ_LABEL_STYLE))
+                    && !(matches!(code, 50 | 51 | 94) && matches!(r.kind, record_kind::RICH_TEXT | record_kind::AXIS_FORMAT | record_kind::GOBJ_LABEL_STYLE))
+                    && !(code == 62 && matches!(r.kind, record_kind::ACTION_PAYLOAD | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
+                    && !(matches!(code, 0 | 71) && matches!(r.kind, record_kind::CALCULATION_PAYLOAD | record_kind::NUMBER_BOX))
+                    && !(code == 122 && matches!(r.kind, record_kind::CALCULATION_PAYLOAD | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
+                    && !(matches!(code, 48 | 78) && matches!(r.kind, record_kind::CALCULATION_PAYLOAD | record_kind::GOBJ_LABEL_STYLE))
+                    && !(derivative_label && r.kind == record_kind::GOBJ_LABEL)
                     && !(matches!(
                         code,
                         10 | 48
@@ -944,43 +966,43 @@ impl Document {
                             | 98
                             | 123
                             | 92
-                    ) && r.kind == 0x232e
+                    ) && r.kind == record_kind::GOBJ_AUX_FLAG
                         && d.is_empty())
                     && !(code == 0
                         && matches!(u16::from_le_bytes([h[8], h[9]]), 79..=81)
-                        && r.kind == 0x232e
+                        && r.kind == record_kind::GOBJ_AUX_FLAG
                         && d.is_empty())
-                    && !(code == 91 && matches!(r.kind, 0x090d | 0x07d8))
-                    && !(table_internal_label && r.kind == 0x07d5)
-                    && !(referenced_caption && matches!(r.kind, 0x07d5 | 0x08fc | 0x07d8))
-                    && !(code == 92 && matches!(r.kind, 0x090d | 0x07d8))
-                    && !(is_image && matches!(r.kind, 0x090c | 0x08a8 | 0x1f44))
+                    && !(code == 91 && matches!(r.kind, record_kind::TABLE_LAYOUT | record_kind::GOBJ_LABEL_STYLE))
+                    && !(table_internal_label && r.kind == record_kind::GOBJ_LABEL)
+                    && !(referenced_caption && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::RICH_TEXT | record_kind::GOBJ_LABEL_STYLE))
+                    && !(code == 92 && matches!(r.kind, record_kind::TABLE_LAYOUT | record_kind::GOBJ_LABEL_STYLE))
+                    && !(is_image && matches!(r.kind, record_kind::PICTURE_SIZE | record_kind::PICTURE_TRANSFORM | record_kind::PICTURE_LINK))
                     && !(is_attached_image
-                        && (matches!(r.kind, 0x090c | 0x1f44) || r.kind == 0x232e && d.is_empty()))
-                    && !(is_cropped_image && (r.kind == 0x090c || r.kind == 0x232e && d.is_empty()))
+                        && (matches!(r.kind, record_kind::PICTURE_SIZE | record_kind::PICTURE_LINK) || r.kind == record_kind::GOBJ_AUX_FLAG && d.is_empty()))
+                    && !(is_cropped_image && (r.kind == record_kind::PICTURE_SIZE || r.kind == record_kind::GOBJ_AUX_FLAG && d.is_empty()))
                     && !(matches!(code, 16..=21 | 24 | 27..=30 | 32..=34)
                         && h[6..10] == [16, 0, 78, 0]
-                        && r.kind == 0x090c
+                        && r.kind == record_kind::PICTURE_SIZE
                         && d.len() == 16)
-                    && !(matches!(code, 72 | 126 | 127) && r.kind == 0x0902)
-                    && !(matches!(code, 35 | 96 | 97 | 102) && r.kind == 0x0902)
-                    && !(curve_label && matches!(r.kind, 0x07d5 | 0x07d8))
-                    && !(filled_region_label && matches!(r.kind, 0x07d5 | 0x07d8))
-                    && !(matches!(code, 76 | 89) && r.kind == 0x090a)
-                    && !(angle_marker_label && r.kind == 0x232e && d.is_empty())
+                    && !(matches!(code, 72 | 126 | 127) && r.kind == record_kind::PLOT_RANGE)
+                    && !(matches!(code, 35 | 96 | 97 | 102) && r.kind == record_kind::PLOT_RANGE)
+                    && !(curve_label && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
+                    && !(filled_region_label && matches!(r.kind, record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE))
+                    && !(matches!(code, 76 | 89) && r.kind == record_kind::ITERATION_DISPLAY)
+                    && !(angle_marker_label && r.kind == record_kind::GOBJ_AUX_FLAG && d.is_empty())
                     && !(angle_marker_label
-                        && r.kind == 0x090e
+                        && r.kind == record_kind::ANGLE_MARKER
                         && d.len() == 12
                         && matches!(u16::from_le_bytes([d[0], d[1]]), 1..=3)
                         && (code == 113 || d[0] == 1)
                         && matches!(u16::from_le_bytes([d[2], d[3]]), 0 | 1)
                         && d[4..] == [0, 0, 0, 0, 254, 254, 254, 0])
-                    && !(code == 121 && r.kind == 0x090f && d.len() == 16)
-                    && !(code == 121 && r.kind == 0x232e && d.is_empty())
+                    && !(code == 121 && r.kind == record_kind::SEGMENT_MARKER && d.len() == 16)
+                    && !(code == 121 && r.kind == record_kind::GOBJ_AUX_FLAG && d.is_empty())
                     // Native custom-tool prototypes attach this empty inert
                     // marker to several otherwise ordinary typed objects. It
                     // is not materialized into the invoked drawing.
-                    && !(!tool_inputs.is_empty() && r.kind == 0x232e && d.is_empty())
+                    && !(!tool_inputs.is_empty() && r.kind == record_kind::GOBJ_AUX_FLAG && d.is_empty())
                 {
                     safe = false;
                 }
@@ -993,7 +1015,7 @@ impl Document {
             let inner_group_records = &rs[group_start_idx + 1..i];
             let empty_arrow_marker = inner_group_records
                 .iter()
-                .find(|record| record.kind == 0x232e && record.data.is_empty());
+                .find(|record| record.kind == record_kind::GOBJ_AUX_FLAG && record.data.is_empty());
             let arrow_selectable = empty_arrow_marker.is_none();
             let semantic_group_storage = empty_arrow_marker.map(|marker| {
                 let mut group = b[group_start..marker.start].to_vec();
@@ -1023,7 +1045,7 @@ impl Document {
             if code == 0
                 && rs[group_start_idx..i]
                     .iter()
-                    .any(|record| record.kind == 0x0906)
+                    .any(|record| record.kind == record_kind::ACTION_PAYLOAD)
                 && link_url_group.is_none()
                 && link_page_group.is_none()
             {
@@ -1190,13 +1212,42 @@ impl Document {
                     let kinds = group.iter().map(|record| record.kind).collect::<Vec<_>>();
                     let layout = matches!(
                         kinds.as_slice(),
-                        [0x07d0, 0x07d2, 0x090d, 0x07d8, 0x07d7]
-                            | [0x07d0, 0x07d2, 0x090d, 0x07d5, 0x07d8, 0x07d7]
-                            | [0x07d0, 0x07d2, 0x090d, 0x07d8, 0x232e, 0x07d7]
-                            | [0x07d0, 0x07d2, 0x090d, 0x07d5, 0x07d8, 0x232e, 0x07d7]
+                        [
+                            record_kind::GOBJ_HEADER,
+                            record_kind::GOBJ_PARENTS,
+                            record_kind::TABLE_LAYOUT,
+                            record_kind::GOBJ_LABEL_STYLE,
+                            record_kind::GOBJ_END
+                        ] | [
+                            record_kind::GOBJ_HEADER,
+                            record_kind::GOBJ_PARENTS,
+                            record_kind::TABLE_LAYOUT,
+                            record_kind::GOBJ_LABEL,
+                            record_kind::GOBJ_LABEL_STYLE,
+                            record_kind::GOBJ_END
+                        ] | [
+                            record_kind::GOBJ_HEADER,
+                            record_kind::GOBJ_PARENTS,
+                            record_kind::TABLE_LAYOUT,
+                            record_kind::GOBJ_LABEL_STYLE,
+                            record_kind::GOBJ_AUX_FLAG,
+                            record_kind::GOBJ_END
+                        ] | [
+                            record_kind::GOBJ_HEADER,
+                            record_kind::GOBJ_PARENTS,
+                            record_kind::TABLE_LAYOUT,
+                            record_kind::GOBJ_LABEL,
+                            record_kind::GOBJ_LABEL_STYLE,
+                            record_kind::GOBJ_AUX_FLAG,
+                            record_kind::GOBJ_END
+                        ]
                     );
-                    let references = group.iter().find(|record| record.kind == 0x07d2);
-                    let placement = group.iter().find(|record| record.kind == 0x090d);
+                    let references = group
+                        .iter()
+                        .find(|record| record.kind == record_kind::GOBJ_PARENTS);
+                    let placement = group
+                        .iter()
+                        .find(|record| record.kind == record_kind::TABLE_LAYOUT);
                     layout
                         && text_style
                         && references.is_some_and(|record| record.data.len() == 4 + refs.len() * 4)
@@ -1206,9 +1257,9 @@ impl Document {
                                 && data[..12] == [13, 9, 0, 0, 28, 0, 0, 0, 16, 0, 0, 0]
                                 && data[16..] == [0; 12]
                         })
-                        && group
-                            .iter()
-                            .all(|record| record.kind != 0x232e || record.data.is_empty())
+                        && group.iter().all(|record| {
+                            record.kind != record_kind::GOBJ_AUX_FLAG || record.data.is_empty()
+                        })
                 };
             let segment_marker = (|| {
                 if code != 121
@@ -1239,21 +1290,27 @@ impl Document {
                     .iter()
                     .map(|record| (record.kind, record.data.len()))
                     .collect::<Vec<_>>();
-                if layout != [(0x07d0, 28), (0x07d2, 8), (0x090f, 16), (0x07d7, 0)]
+                if layout
+                    != [
+                        (record_kind::GOBJ_HEADER, 28),
+                        (record_kind::GOBJ_PARENTS, 8),
+                        (record_kind::SEGMENT_MARKER, 16),
+                        (record_kind::GOBJ_END, 0),
+                    ]
                     && layout
                         != [
-                            (0x07d0, 28),
-                            (0x07d2, 8),
-                            (0x090f, 16),
-                            (0x232e, 0),
-                            (0x07d7, 0),
+                            (record_kind::GOBJ_HEADER, 28),
+                            (record_kind::GOBJ_PARENTS, 8),
+                            (record_kind::SEGMENT_MARKER, 16),
+                            (record_kind::GOBJ_AUX_FLAG, 0),
+                            (record_kind::GOBJ_END, 0),
                         ]
                 {
                     return None;
                 }
                 let payload = &b[group
                     .iter()
-                    .find(|record| record.kind == 0x090f)?
+                    .find(|record| record.kind == record_kind::SEGMENT_MARKER)?
                     .data
                     .clone()];
                 let parameter = f64_at(payload, 0);
@@ -1317,7 +1374,7 @@ impl Document {
                     || constraint_payload.is_some()
                     || inner_group_records
                         .iter()
-                        .any(|record| record.kind == 0x07d2)
+                        .any(|record| record.kind == record_kind::GOBJ_PARENTS)
                 {
                     return Err("Tool input placeholder must not have dependencies".into());
                 }
@@ -1340,15 +1397,31 @@ impl Document {
                     super::tool_inputs::angle_parameter_given_layout(semantic_group)?;
                 } else if input.kind().is_some() {
                     let body = inner_group_records;
-                    if body
+                    if body.iter().any(|record| {
+                        !matches!(
+                            record.kind,
+                            record_kind::POINT_COORDS
+                                | record_kind::GOBJ_LABEL
+                                | record_kind::GOBJ_LABEL_STYLE
+                        )
+                    }) || body
                         .iter()
-                        .any(|record| !matches!(record.kind, 0x0899 | 0x07d5 | 0x07d8))
-                        || body.iter().filter(|record| record.kind == 0x0899).count() != 1
+                        .filter(|record| record.kind == record_kind::POINT_COORDS)
+                        .count()
+                        != 1
+                        || body.iter().any(|record| {
+                            record.kind == record_kind::POINT_COORDS && record.data.len() != 16
+                        })
                         || body
                             .iter()
-                            .any(|record| record.kind == 0x0899 && record.data.len() != 16)
-                        || body.iter().filter(|record| record.kind == 0x07d5).count() > 1
-                        || body.iter().filter(|record| record.kind == 0x07d8).count() > 1
+                            .filter(|record| record.kind == record_kind::GOBJ_LABEL)
+                            .count()
+                            > 1
+                        || body
+                            .iter()
+                            .filter(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
+                            .count()
+                            > 1
                     {
                         return Err("Unsupported tool input placeholder layout".into());
                     }
@@ -1586,14 +1659,18 @@ impl Document {
                         .collect::<Vec<_>>();
                     matches!(
                         group.as_slice(),
-                        [(0x07d0, 28), (0x07d2, 12 | 20), (0x07d3, 24), (0x07d7, 0)]
-                            | [
-                                (0x07d0, 28),
-                                (0x07d2, 12 | 20),
-                                (0x07d3, 24),
-                                (0x232e, 0),
-                                (0x07d7, 0)
-                            ]
+                        [
+                            (record_kind::GOBJ_HEADER, 28),
+                            (record_kind::GOBJ_PARENTS, 12 | 20),
+                            (record_kind::GOBJ_CONSTRAINT, 24),
+                            (record_kind::GOBJ_END, 0)
+                        ] | [
+                            (record_kind::GOBJ_HEADER, 28),
+                            (record_kind::GOBJ_PARENTS, 12 | 20),
+                            (record_kind::GOBJ_CONSTRAINT, 24),
+                            (record_kind::GOBJ_AUX_FLAG, 0),
+                            (record_kind::GOBJ_END, 0)
+                        ]
                     )
                 } else {
                     true
@@ -1630,7 +1707,17 @@ impl Document {
                                 .map(|record| record.kind)
                                 .collect::<Vec<_>>()
                                 .as_slice(),
-                            [0x07d0, 0x07d2, 0x07d7] | [0x07d0, 0x07d2, 0x07d5, 0x07d8, 0x07d7]
+                            [
+                                record_kind::GOBJ_HEADER,
+                                record_kind::GOBJ_PARENTS,
+                                record_kind::GOBJ_END
+                            ] | [
+                                record_kind::GOBJ_HEADER,
+                                record_kind::GOBJ_PARENTS,
+                                record_kind::GOBJ_LABEL,
+                                record_kind::GOBJ_LABEL_STYLE,
+                                record_kind::GOBJ_END
+                            ]
                         ),
                     source_is_generic_polygon: refs
                         .first()
@@ -1648,14 +1735,17 @@ impl Document {
                                 .map(|record| (record.kind, record.data.len()))
                                 .collect::<Vec<_>>()
                                 .as_slice(),
-                            [(0x07d0, 28), (0x07d2, 16), (0x07d7, 0)]
-                                | [
-                                    (0x07d0, 28),
-                                    (0x07d2, 16),
-                                    (0x07d5, 28),
-                                    (0x07d8, 2),
-                                    (0x07d7, 0)
-                                ]
+                            [
+                                (record_kind::GOBJ_HEADER, 28),
+                                (record_kind::GOBJ_PARENTS, 16),
+                                (record_kind::GOBJ_END, 0)
+                            ] | [
+                                (record_kind::GOBJ_HEADER, 28),
+                                (record_kind::GOBJ_PARENTS, 16),
+                                (record_kind::GOBJ_LABEL, 28),
+                                (record_kind::GOBJ_LABEL_STYLE, 2),
+                                (record_kind::GOBJ_END, 0)
+                            ]
                         ),
                     polymorphic_preimage: polymorphic_preimage_transform,
                     polymorphic_polygon: polymorphic_polygon_transform,
@@ -1676,34 +1766,56 @@ impl Document {
                         .and_then(|object| object.header_offset)
                         .and_then(|header| {
                             let start = rs.iter().position(|record| {
-                                record.kind == 0x07d0 && record.data.start == header
+                                record.kind == record_kind::GOBJ_HEADER
+                                    && record.data.start == header
                             })?;
                             let group = rs[start..]
                                 .iter()
-                                .take_while(|record| record.kind != 0x07d7)
+                                .take_while(|record| record.kind != record_kind::GOBJ_END)
                                 .collect::<Vec<_>>();
-                            (group.iter().filter(|record| record.kind == 0x090c).count() == 1).then(
-                                || {
-                                    let record =
-                                        group.iter().find(|record| record.kind == 0x090c).unwrap();
+                            (group
+                                .iter()
+                                .filter(|record| record.kind == record_kind::PICTURE_SIZE)
+                                .count()
+                                == 1)
+                                .then(|| {
+                                    let record = group
+                                        .iter()
+                                        .find(|record| record.kind == record_kind::PICTURE_SIZE)
+                                        .unwrap();
                                     &b[record.data.clone()]
-                                },
-                            )
+                                })
                         });
                     let group = group_records;
                     let cache = group
                         .iter()
-                        .find(|record| record.kind == 0x090c)
+                        .find(|record| record.kind == record_kind::PICTURE_SIZE)
                         .filter(|_| {
-                            group.iter().filter(|record| record.kind == 0x090c).count() == 1
-                                && group.iter().filter(|record| record.kind == 0x07d2).count() == 1
-                                && group.iter().filter(|record| record.kind == 0x07d3).count()
+                            group
+                                .iter()
+                                .filter(|record| record.kind == record_kind::PICTURE_SIZE)
+                                .count()
+                                == 1
+                                && group
+                                    .iter()
+                                    .filter(|record| record.kind == record_kind::GOBJ_PARENTS)
+                                    .count()
+                                    == 1
+                                && group
+                                    .iter()
+                                    .filter(|record| record.kind == record_kind::GOBJ_CONSTRAINT)
+                                    .count()
                                     == usize::from(constraint_payload.is_some())
                                 && group.iter().all(|record| {
                                     matches!(
                                         record.kind,
-                                        0x07d0 | 0x07d2 | 0x07d3 | 0x090c | 0x07d7
-                                    ) || (record.kind == 0x232e && record.data.is_empty())
+                                        record_kind::GOBJ_HEADER
+                                            | record_kind::GOBJ_PARENTS
+                                            | record_kind::GOBJ_CONSTRAINT
+                                            | record_kind::PICTURE_SIZE
+                                            | record_kind::GOBJ_END
+                                    ) || (record.kind == record_kind::GOBJ_AUX_FLAG
+                                        && record.data.is_empty())
                                 })
                         })
                         .map(|record| &b[record.data.clone()]);
@@ -1870,9 +1982,9 @@ impl Document {
                     (102, None, _)
                         if h.len() == 28 && h[6..10] == [6, 0, 90, 0]
                             && constraint_payload.is_none()
-                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
-                            && group_records.iter().filter(|r| r.kind == 0x0902).count() == 1
-                            && group_records.iter().all(|r| matches!(r.kind, 0x07d0 | 0x07d2 | 0x0902 | 0x07d5 | 0x07d8 | 0x07d7) || (r.kind == 0x232e && r.data.is_empty())) => {
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_PARENTS).count() == 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::PLOT_RANGE).count() == 1
+                            && group_records.iter().all(|r| matches!(r.kind, record_kind::GOBJ_HEADER | record_kind::GOBJ_PARENTS | record_kind::PLOT_RANGE | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END) || (r.kind == record_kind::GOBJ_AUX_FLAG && r.data.is_empty())) => {
                         locus_range.as_ref()
                             .and_then(|range| super::sampled_mapped::decode_sampled_mapped(
                                 &objects, page, objects.len() + 1, h, &refs, range,
@@ -1893,11 +2005,11 @@ impl Document {
                                     .collect::<Vec<_>>();
                                 group
                                     == [
-                                        (0x07d0, 28),
-                                        (0x07d2, 4 + refs.len() * 4),
-                                        (0x07d3, 12),
-                                        (0x0902, 40),
-                                        (0x07d7, 0),
+                                        (record_kind::GOBJ_HEADER, 28),
+                                        (record_kind::GOBJ_PARENTS, 4 + refs.len() * 4),
+                                        (record_kind::GOBJ_CONSTRAINT, 12),
+                                        (record_kind::PLOT_RANGE, 40),
+                                        (record_kind::GOBJ_END, 0),
                                     ]
                             } => super::sampled_image::decode_sampled_image(
                                 &objects,
@@ -2008,7 +2120,7 @@ impl Document {
                             && {
                                 let group = group_records;
                                 group.iter().map(|record| record.kind).collect::<Vec<_>>()
-                                    == [0x07d0, 0x07d2, 0x07d3, 0x07d7]
+                                    == [record_kind::GOBJ_HEADER, record_kind::GOBJ_PARENTS, record_kind::GOBJ_CONSTRAINT, record_kind::GOBJ_END]
                                     && group[2].data.len() == 12
                                     && b[group[2].data.clone()]
                                         == [112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -2460,15 +2572,15 @@ impl Document {
                             && constraint_payload.is_none()
                             && [a, vertex, c].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| !o.deleted && o.page == page && is_point_kind(&o.kind)))
                             && {
-                                let group = group_records.iter().filter(|r| r.kind != 0x232e)
+                                let group = group_records.iter().filter(|r| r.kind != record_kind::GOBJ_AUX_FLAG)
                                     .map(|r| (r.kind, r.data.len())).collect::<Vec<_>>();
-                                group == [(0x07d0, 28), (0x07d2, 16), (0x090e, 12), (0x07d7, 0)]
+                                group == [(record_kind::GOBJ_HEADER, 28), (record_kind::GOBJ_PARENTS, 16), (record_kind::ANGLE_MARKER, 12), (record_kind::GOBJ_END, 0)]
                                     || (group.len() == 6
-                                        && group[0..3] == [(0x07d0, 28), (0x07d2, 16), (0x090e, 12)]
-                                        && group[3].0 == 0x07d5 && label.is_some()
-                                        && group[4..] == [(0x07d8, 2), (0x07d7, 0)])
+                                        && group[0..3] == [(record_kind::GOBJ_HEADER, 28), (record_kind::GOBJ_PARENTS, 16), (record_kind::ANGLE_MARKER, 12)]
+                                        && group[3].0 == record_kind::GOBJ_LABEL && label.is_some()
+                                        && group[4..] == [(record_kind::GOBJ_LABEL_STYLE, 2), (record_kind::GOBJ_END, 0)])
                             } => {
-                        let marker = group_records.iter().find(|r| r.kind == 0x090e).unwrap();
+                        let marker = group_records.iter().find(|r| r.kind == record_kind::ANGLE_MARKER).unwrap();
                         match code {
                             114 => Kind::SignedAngleValue(*a, *vertex, *c),
                             115 => Kind::PolarAngleValue(*a, *vertex, *c),
@@ -2485,12 +2597,12 @@ impl Document {
                             && {
                                 let group = group_records.iter()
                                     .map(|r| (r.kind, r.data.len())).collect::<Vec<_>>();
-                                group == [(0x07d0, 28), (0x07d2, 8), (0x0903, 32), (0x07d8, 2), (0x07d7, 0)]
+                                group == [(record_kind::GOBJ_HEADER, 28), (record_kind::GOBJ_PARENTS, 8), (record_kind::AXIS_FORMAT, 32), (record_kind::GOBJ_LABEL_STYLE, 2), (record_kind::GOBJ_END, 0)]
                                     || (group.len() == 6
-                                        && group[0..3] == [(0x07d0, 28), (0x07d2, 8), (0x0903, 32)]
-                                        && group[3].0 == 0x07d5 && matches!(group[3].1, 26 | 28 | 30 | 40)
+                                        && group[0..3] == [(record_kind::GOBJ_HEADER, 28), (record_kind::GOBJ_PARENTS, 8), (record_kind::AXIS_FORMAT, 32)]
+                                        && group[3].0 == record_kind::GOBJ_LABEL && matches!(group[3].1, 26 | 28 | 30 | 40)
                                         && label.is_some()
-                                        && group[4..] == [(0x07d8, 2), (0x07d7, 0)])
+                                        && group[4..] == [(record_kind::GOBJ_LABEL_STYLE, 2), (record_kind::GOBJ_END, 0)])
                             } => Kind::NumericAlias { source: *source, unit: NumericUnit::Degrees },
                     (42, _, [host])
                         if measurement_format && measurement_style
@@ -2552,11 +2664,11 @@ impl Document {
                         && h.len() == 28 && h[6..10] == [1, 0, 10, 0]
                         && constraint_payload.as_ref().is_some_and(|(payload, _)| payload.len() == 12 && payload[..4] == [15, 0, 68, 0] && f64_at(payload, 4).is_finite())
                         && super::sector_boundary::supported_host(&objects, *host, page, objects.len() + 1)
-                        && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                        && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_PARENTS).count() == 1
                         && group_records.iter().all(|r| match r.kind {
-                            0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
-                            0x07d2 => r.data.len() == 8,
-                            0x07d3 => r.data.len() == 12,
+                            record_kind::GOBJ_HEADER | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END => true,
+                            record_kind::GOBJ_PARENTS => r.data.len() == 8,
+                            record_kind::GOBJ_CONSTRAINT => r.data.len() == 12,
                             _ => false,
                         }) => {
                         Kind::PointOnSector(*host, f64_at(&constraint_payload.as_ref().unwrap().0, 4))
@@ -2569,11 +2681,11 @@ impl Document {
                                 && (0.0..=1.0).contains(&f64_at(payload, 4))
                         })
                         && super::sector_boundary::supported_circular_segment_host(&objects, *host, page, objects.len() + 1)
-                        && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                        && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_PARENTS).count() == 1
                         && group_records.iter().all(|r| match r.kind {
-                            0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
-                            0x07d2 => r.data.len() == 8,
-                            0x07d3 => r.data.len() == 12,
+                            record_kind::GOBJ_HEADER | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END => true,
+                            record_kind::GOBJ_PARENTS => r.data.len() == 8,
+                            record_kind::GOBJ_CONSTRAINT => r.data.len() == 12,
                             _ => false,
                         }) => {
                         Kind::PointOnCircularSegment(*host, f64_at(&constraint_payload.as_ref().unwrap().0, 4))
@@ -2642,14 +2754,14 @@ impl Document {
                                                     .map(|record| record.kind)
                                                     .eq(expected.iter().copied())
                                             };
-                                            exact_layout(&[0x07d0, 0x07d2, 0x07d3, 0x07d7])
+                                            exact_layout(&[record_kind::GOBJ_HEADER, record_kind::GOBJ_PARENTS, record_kind::GOBJ_CONSTRAINT, record_kind::GOBJ_END])
                                                 || exact_layout(&[
-                                                    0x07d0, 0x07d2, 0x07d3, 0x232e, 0x07d7,
+                                                    record_kind::GOBJ_HEADER, record_kind::GOBJ_PARENTS, record_kind::GOBJ_CONSTRAINT, record_kind::GOBJ_AUX_FLAG, record_kind::GOBJ_END,
                                                 ])
-                                                || exact_layout(&[0x07d0, 0x07d2, 0x07d3, 0x07d5, 0x07d8, 0x07d7])
+                                                || exact_layout(&[record_kind::GOBJ_HEADER, record_kind::GOBJ_PARENTS, record_kind::GOBJ_CONSTRAINT, record_kind::GOBJ_LABEL, record_kind::GOBJ_LABEL_STYLE, record_kind::GOBJ_END])
                                                 || exact_layout(&[
-                                                    0x07d0, 0x07d2, 0x07d3, 0x07d5, 0x07d8,
-                                                    0x232e, 0x07d7,
+                                                    record_kind::GOBJ_HEADER, record_kind::GOBJ_PARENTS, record_kind::GOBJ_CONSTRAINT, record_kind::GOBJ_LABEL, record_kind::GOBJ_LABEL_STYLE,
+                                                    record_kind::GOBJ_AUX_FLAG, record_kind::GOBJ_END,
                                                 ])
                                         })
                                     && f64_at(payload, 4).is_finite()
@@ -3064,48 +3176,48 @@ impl Document {
                         if matches!(h.len(), 16 | 28) && h[6..10] == [5, 0, 16, 0]
                             && constraint_payload.is_none()
                             && super::circle_interior::supported_source(&objects, *circle, page, objects.len() + 1)
-                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
-                            && group_records.iter().filter(|r| r.kind == 0x232e).count() <= 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_PARENTS).count() == 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_AUX_FLAG).count() <= 1
                             && group_records.iter().all(|r| match r.kind {
-                                0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
-                                0x07d2 => r.data.len() == 8,
-                                0x232e => r.data.is_empty(),
+                                record_kind::GOBJ_HEADER | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END => true,
+                                record_kind::GOBJ_PARENTS => r.data.len() == 8,
+                                record_kind::GOBJ_AUX_FLAG => r.data.is_empty(),
                                 _ => false,
                             }) => Kind::CircleInterior(*circle),
                     (82, None, [arc])
                         if h.len() == 28 && h[6..10] == [13, 0, 68, 0]
                             && constraint_payload.is_none()
                             && super::sector_boundary::supported_source(&objects, *arc, page, objects.len() + 1)
-                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
-                            && group_records.iter().filter(|r| r.kind == 0x232e).count() <= 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_PARENTS).count() == 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_AUX_FLAG).count() <= 1
                             && group_records.iter().all(|r| match r.kind {
-                                0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
-                                0x07d2 => r.data.len() == 8,
-                                0x232e => r.data.is_empty(),
+                                record_kind::GOBJ_HEADER | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END => true,
+                                record_kind::GOBJ_PARENTS => r.data.len() == 8,
+                                record_kind::GOBJ_AUX_FLAG => r.data.is_empty(),
                                 _ => false,
                             }) => Kind::SectorBoundary(*arc),
                     (83, None, [arc])
                         if h.len() == 28 && h[6..10] == [13, 0, 69, 0]
                             && constraint_payload.is_none()
                             && super::sector_boundary::supported_circular_segment_source(&objects, *arc, page, objects.len() + 1)
-                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
-                            && group_records.iter().filter(|r| r.kind == 0x232e).count() <= 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_PARENTS).count() == 1
+                            && group_records.iter().filter(|r| r.kind == record_kind::GOBJ_AUX_FLAG).count() <= 1
                             && group_records.iter().all(|r| match r.kind {
-                                0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
-                                0x07d2 => r.data.len() == 8,
-                                0x232e => r.data.is_empty(),
+                                record_kind::GOBJ_HEADER | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END => true,
+                                record_kind::GOBJ_PARENTS => r.data.len() == 8,
+                                record_kind::GOBJ_AUX_FLAG => r.data.is_empty(),
                                 _ => false,
                             }) => Kind::CircularSegmentBoundary(*arc),
                     (79, None, [circle, start, end])
                         if h.len() == 28 && h[6..10] == [12, 0, 67, 0]
                             && constraint_payload.is_none()
                             && group_records.iter()
-                                .filter(|record| record.kind == 0x07d2).count() == 1
+                                .filter(|record| record.kind == record_kind::GOBJ_PARENTS).count() == 1
                             && group_records.iter()
                                 .all(|record| match record.kind {
-                                    0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
-                                    0x07d2 => record.data.len() == 16,
-                                    0x232e => record.data.is_empty(),
+                                    record_kind::GOBJ_HEADER | record_kind::GOBJ_LABEL | record_kind::GOBJ_LABEL_STYLE | record_kind::GOBJ_END => true,
+                                    record_kind::GOBJ_PARENTS => record.data.len() == 16,
+                                    record_kind::GOBJ_AUX_FLAG => record.data.is_empty(),
                                     _ => false,
                                 })
                             && circle.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| !o.deleted && o.page == page && o.kind.is_circle())
@@ -3296,7 +3408,9 @@ impl Document {
         }
         let source_count = objects.len();
         let mut custom_transform_definitions = Vec::new();
-        for record in document_records(&rs).filter(|record| record.kind == 0x2331) {
+        for record in
+            document_records(&rs).filter(|record| record.kind == record_kind::CUSTOM_TRANSFORM)
+        {
             let Some(definition) = CustomTransformDefinition::parse(&b[record.data.clone()]) else {
                 safe = false;
                 continue;
@@ -3319,14 +3433,14 @@ impl Document {
             custom_transform_definitions.push(definition);
         }
         let preambles: Vec<_> = document_records(&rs)
-            .filter(|r| r.kind == 0x3e8 && r.data.len() >= 28)
+            .filter(|r| r.kind == record_kind::PAGE_START && r.data.len() >= 28)
             .collect();
         if preambles.len() != 1 || u32_at(b, preambles[0].data.start + 24) as usize != source_count
         {
             safe = false;
         }
         if document_records(&rs)
-            .filter(|record| record.kind == 0x232d)
+            .filter(|record| record.kind == record_kind::MARKED_COORD_SYSTEM)
             .any(|record| {
                 record.data.len() != 4
                     || !objects
@@ -3340,12 +3454,12 @@ impl Document {
         let mut link_page = 0usize;
         let mut seen_page = false;
         for record in document_records(&rs) {
-            if record.kind == 0x3e8 {
+            if record.kind == record_kind::PAGE_START {
                 if seen_page {
                     link_page += 1;
                 }
                 seen_page = true;
-            } else if record.kind == 0x232d && record.data.len() == 4 {
+            } else if record.kind == record_kind::MARKED_COORD_SYSTEM && record.data.len() == 4 {
                 let id = u32_at(b, record.data.start) as usize;
                 if objects.get(id.saturating_sub(1)).is_some_and(|object| {
                     object.page == link_page && matches!(object.kind, Kind::CoordinateSystem(_, _))
@@ -3364,7 +3478,7 @@ impl Document {
         }
         let active_page = rs
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .and_then(|record| {
                 let count = u16::from_le_bytes(
                     b[record.data.start + 2..record.data.start + 4]

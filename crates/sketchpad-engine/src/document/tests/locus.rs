@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 #[ignore = "Set SKETCHPAD_POLARIZATION_SAMPLE to the physics teaching sample"]
@@ -734,7 +735,7 @@ fn new_triangle_uses_native_polygon_subtype() {
     let polygon_header = records(&bytes)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x07d0 && bytes[record.data.start] == 8)
+        .find(|record| record.kind == record_kind::GOBJ_HEADER && bytes[record.data.start] == 8)
         .unwrap();
     assert_eq!(
         u16::from_le_bytes(
@@ -769,7 +770,7 @@ fn vector_translated_polygon_locus_import_generation_and_parent_edit() {
     let target_header = records(&encoded)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x07d0 && encoded[record.data.start] == 16)
+        .find(|record| record.kind == record_kind::GOBJ_HEADER && encoded[record.data.start] == 16)
         .unwrap();
     assert_eq!(
         &encoded[target_header.data.start + 18..target_header.data.start + 20],
@@ -812,7 +813,7 @@ fn polar_translated_polygon_locus_import_generation_and_parent_edit() {
     let locus_header = records(&encoded)
         .unwrap()
         .into_iter()
-        .rfind(|record| record.kind == 0x07d0)
+        .rfind(|record| record.kind == record_kind::GOBJ_HEADER)
         .unwrap();
     assert_eq!(
         &encoded[locus_header.data.start + 18..locus_header.data.start + 20],
@@ -862,7 +863,7 @@ fn rectangular_translated_polygon_locus_import_generation_and_parent_edit() {
     let locus_header = records(&encoded)
         .unwrap()
         .into_iter()
-        .rfind(|record| record.kind == 0x07d0)
+        .rfind(|record| record.kind == record_kind::GOBJ_HEADER)
         .unwrap();
     assert_eq!(
         &encoded[locus_header.data.start + 18..locus_header.data.start + 20],

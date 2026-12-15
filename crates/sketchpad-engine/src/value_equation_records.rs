@@ -1,6 +1,7 @@
 //! Native record layouts and evaluation for Measure > Value of Point
 //! and Cartesian line/circle equations in Sketchpad 5.
 
+use sketchpad_format::record_kind;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,19 +177,19 @@ use sketchpad_format::{records_from as records, u32_at};
 
 pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
     let rs = records(group, 0)?;
-    let labeled = rs.get(3).is_some_and(|r| r.kind == 0x07d5);
+    let labeled = rs.get(3).is_some_and(|r| r.kind == record_kind::GOBJ_LABEL);
     let style_index = if labeled { 4 } else { 3 };
     let attribute_index = style_index + 1;
     let empty_attribute = rs
         .get(attribute_index)
-        .is_some_and(|r| r.kind == 0x232e && r.data.is_empty());
+        .is_some_and(|r| r.kind == record_kind::GOBJ_AUX_FLAG && r.data.is_empty());
     let end_index = attribute_index + usize::from(empty_attribute);
     if rs.len() != end_index + 1
-        || rs[0].kind != 0x07d0
+        || rs[0].kind != record_kind::GOBJ_HEADER
         || rs[0].data.len() != 28
-        || rs[1].kind != 0x07d2
-        || rs[style_index].kind != 0x07d8
-        || rs[end_index].kind != 0x07d7
+        || rs[1].kind != record_kind::GOBJ_PARENTS
+        || rs[style_index].kind != record_kind::GOBJ_LABEL_STYLE
+        || rs[end_index].kind != record_kind::GOBJ_END
         || rs[end_index].end != group.len()
     {
         return Err("Unsupported Value/Equation group layout".into());
@@ -206,7 +207,7 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
     let aux = &group[rs[2].data.clone()];
     match kind {
         ValueEquationKind::PointValue => {
-            if rs[2].kind != 0x0903
+            if rs[2].kind != record_kind::AXIS_FORMAT
                 || aux.len() != 32
                 || aux[..12] != [0xfc, 0x08, 0, 0, 0x16, 0, 0, 0, 4, 0, 0, 0]
                 || aux[18..22] != [0x3c, 0x30, 0x3e, 0]
@@ -221,9 +222,9 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
             }
         }
         ValueEquationKind::LineEquation | ValueEquationKind::CircleEquation => {
-            if rs[2].kind != 0x08fc
+            if rs[2].kind != record_kind::RICH_TEXT
                 || aux.len() < 20
-                || u32_at(aux, 0) != 0x08fc
+                || u32_at(aux, 0) != record_kind::RICH_TEXT
                 || !matches!(aux.len().checked_sub(u32_at(aux, 4) as usize), Some(0 | 2))
                 || u32_at(aux, 8) != 4
             {
@@ -267,11 +268,11 @@ fn last_group(bytes: &[u8]) -> Result<Range<usize>, String> {
     let rs = records(bytes, 4)?;
     let last = rs
         .iter()
-        .rposition(|r| r.kind == 0x07d7)
+        .rposition(|r| r.kind == record_kind::GOBJ_END)
         .ok_or("No object group")?;
     let first = rs[..last]
         .iter()
-        .rposition(|r| r.kind == 0x07d0)
+        .rposition(|r| r.kind == record_kind::GOBJ_HEADER)
         .ok_or("No group header")?;
     Ok(rs[first].start..rs[last].end)
 }
@@ -352,14 +353,20 @@ pub fn append_to_base(
         return Err("Expected GSP4 document".into());
     }
     let rs = records(base, 4)?;
-    let pages = rs.iter().filter(|r| r.kind == 0x03e8).collect::<Vec<_>>();
+    let pages = rs
+        .iter()
+        .filter(|r| r.kind == record_kind::PAGE_START)
+        .collect::<Vec<_>>();
     if pages.len() != 1 || pages[0].data.len() < 28 {
         return Err("Expected one page".into());
     }
-    if rs.iter().any(|r| r.kind == 0x2328) {
+    if rs.iter().any(|r| r.kind == record_kind::LAST_MOVED_OBJECT) {
         return Err("Base already has a measurement marker".into());
     }
-    let groups = rs.iter().filter(|r| r.kind == 0x07d0).collect::<Vec<_>>();
+    let groups = rs
+        .iter()
+        .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+        .collect::<Vec<_>>();
     let count = groups.len() as u32;
     if u32_at(base, pages[0].data.start + 24) != count
         || references.iter().any(|&id| id == 0 || id > count)
@@ -384,12 +391,12 @@ pub fn append_to_base(
     }
     let trailer = rs
         .iter()
-        .find(|r| r.kind == 0x03e9)
+        .find(|r| r.kind == record_kind::PAGE_END)
         .ok_or("Missing page trailer")?
         .start;
     let insert = rs
         .iter()
-        .find(|r| r.kind == 0x232d)
+        .find(|r| r.kind == record_kind::MARKED_COORD_SYSTEM)
         .map(|r| r.start)
         .unwrap_or(trailer);
     let mut result = base.to_vec();

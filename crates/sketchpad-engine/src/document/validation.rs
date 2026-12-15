@@ -18,6 +18,7 @@ use crate::table_records::{
 };
 use crate::value_equation_records::ValueEquationKind;
 use crate::{plot_points_records, text_object};
+use sketchpad_format::record_kind;
 use std::collections::BTreeSet;
 
 impl Document {
@@ -42,7 +43,7 @@ impl Document {
         if self.page_count
             > records(&self.original)?
                 .iter()
-                .filter(|record| record.kind == 0x03e8)
+                .filter(|record| record.kind == record_kind::PAGE_START)
                 .count()
         {
             self.encode_added_pages()?;
@@ -1692,7 +1693,7 @@ impl Document {
                         framed.extend_from_slice(&bytes);
                         let font = records(&framed)?
                             .into_iter()
-                            .find(|r| r.kind == 0x07d8)
+                            .find(|r| r.kind == record_kind::GOBJ_LABEL_STYLE)
                             .ok_or("Missing numeric caption font")?;
                         bytes[font.data.start - 4..font.data.end - 4].copy_from_slice(
                             &reparsed.imported_caption_font_index(style)?.to_le_bytes(),

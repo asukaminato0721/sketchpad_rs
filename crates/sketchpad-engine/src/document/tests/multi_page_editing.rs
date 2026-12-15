@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn parameter_animation_preserves_existing_state_in_image_restricted_pages() {
@@ -251,13 +252,15 @@ fn multi_page_parameter_tables_keep_local_refs_rows_and_other_page_bytes() {
         let rs = records(bytes).unwrap();
         let start = rs
             .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
+            .filter(|record| {
+                record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+            })
             .nth(1)
             .unwrap()
             .start;
         let end = rs
             .iter()
-            .find(|record| record.kind == 0x0385)
+            .find(|record| record.kind == record_kind::DOC_END)
             .unwrap()
             .start;
         bytes[start..end].to_vec()

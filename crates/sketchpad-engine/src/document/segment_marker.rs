@@ -1,6 +1,7 @@
 //! Presentation geometry and editing for native segment congruence and direction marks.
 use super::kind::is_segment_kind;
 use super::{Document, Kind, LineMode, Object, Point};
+use sketchpad_format::record_kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentMarkerStyle {
@@ -192,7 +193,7 @@ impl Document {
         let mut objects = self.objects.iter().filter(|object| !object.deleted);
         let mut current: Option<(f64, u32, u32)> = None;
         for record in super::embedded_tools::document_records(&rs) {
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 current = objects.next().and_then(|object| match object.kind {
                     Kind::SegmentMarker {
                         parameter, count, ..
@@ -202,7 +203,7 @@ impl Document {
                     } => Some((parameter, 0x0001_0001u32, u32::from(forward))),
                     _ => None,
                 });
-            } else if record.kind == 0x090f
+            } else if record.kind == record_kind::SEGMENT_MARKER
                 && record.data.len() == 16
                 && let Some((parameter, marker_kind, marker_tail)) = current
             {
@@ -212,7 +213,7 @@ impl Document {
                     .copy_from_slice(&marker_kind.to_le_bytes());
                 bytes[record.data.start + 12..record.data.start + 16]
                     .copy_from_slice(&marker_tail.to_le_bytes());
-            } else if record.kind == 0x07d7 {
+            } else if record.kind == record_kind::GOBJ_END {
                 current = None;
             }
         }

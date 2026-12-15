@@ -1,5 +1,6 @@
 //! Native given categories, interpreted only inside an isolated tool canvas.
 
+use sketchpad_format::record_kind;
 /// Categories independently established by native custom-tool controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmbeddedToolInputKind {
@@ -83,7 +84,14 @@ pub(super) fn numeric_given_layout(bytes: &[u8]) -> Result<(), String> {
     let bytes = framed.as_slice();
     let rs = super::records::records(bytes)?;
     if rs.iter().map(|r| r.kind).collect::<Vec<_>>()
-        != [0x07d0, 0x0907, 0x07d5, 0x07d8, 0x08a3, 0x07d7]
+        != [
+            record_kind::GOBJ_HEADER,
+            record_kind::CALCULATION_PAYLOAD,
+            record_kind::GOBJ_LABEL,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::NUMBER_BOX,
+            record_kind::GOBJ_END,
+        ]
         || rs[1].data.len() != 94
         || rs[3].data.len() != 2
         || rs[4].data.len() != 8
@@ -161,7 +169,14 @@ pub(super) fn function_given_layout(bytes: &[u8]) -> Result<(), String> {
     let bytes = framed.as_slice();
     let rs = super::records::records(bytes)?;
     if rs.iter().map(|record| record.kind).collect::<Vec<_>>()
-        != [0x07d0, 0x0907, 0x07d5, 0x07d8, 0x08a3, 0x07d7]
+        != [
+            record_kind::GOBJ_HEADER,
+            record_kind::CALCULATION_PAYLOAD,
+            record_kind::GOBJ_LABEL,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::NUMBER_BOX,
+            record_kind::GOBJ_END,
+        ]
         || bytes[rs[3].data.clone()] != [0, 0]
         || rs[4].data.len() != 8
         || !rs[5].data.is_empty()

@@ -4,12 +4,13 @@
 //! points. Writing covers a single independent picture and the proved point
 //! and three-point forms emitted while materializing embedded tools.
 
-const RESOURCE: u32 = 0x0514;
-const OBJECT_HEADER: u32 = 0x07d0;
-const IMAGE_SIZE: u32 = 0x090c;
-const IMAGE_TRANSFORM: u32 = 0x08a8;
-const IMAGE_RESOURCE: u32 = 0x1f44;
-const OBJECT_END: u32 = 0x07d7;
+use sketchpad_format::record_kind;
+const RESOURCE: u32 = record_kind::PICTURE_RESOURCE;
+const OBJECT_HEADER: u32 = record_kind::GOBJ_HEADER;
+const IMAGE_SIZE: u32 = record_kind::PICTURE_SIZE;
+const IMAGE_TRANSFORM: u32 = record_kind::PICTURE_TRANSFORM;
+const IMAGE_RESOURCE: u32 = record_kind::PICTURE_LINK;
+const OBJECT_END: u32 = record_kind::GOBJ_END;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub(crate) const INTERNAL_IMAGE_LABEL: [u8; 28] = [
     6, 0, 0, 0, 0, 0, 8, 0, 5, 0, 0, 0, 0, 0, 152, 110, 18, 193, 81, 92, 97, 65, 3, 0, 91, 49, 93,
@@ -76,11 +77,11 @@ pub fn imported_cropped_image_catalog(bytes: &[u8]) -> Result<Vec<CroppedPicture
         };
         let marker = records
             .get(index + 3)
-            .filter(|record| record.kind == 0x232e);
+            .filter(|record| record.kind == record_kind::GOBJ_AUX_FLAG);
         let Some(end) = records.get(index + if marker.is_some() { 4 } else { 3 }) else {
             continue;
         };
-        if refs.kind != 0x07d2
+        if refs.kind != record_kind::GOBJ_PARENTS
             || refs.data.len() != 12
             || size.kind != IMAGE_SIZE
             || size.data.len() != 16
@@ -200,7 +201,7 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
         let Some(refs) = records.get(index + 1) else {
             continue;
         };
-        if refs.kind != 0x07d2 {
+        if refs.kind != record_kind::GOBJ_PARENTS {
             continue;
         }
         let refs_bytes = &bytes[refs.data.clone()];
@@ -209,7 +210,7 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
                 let Some(operation) = records.get(index + 2) else {
                     continue;
                 };
-                if operation.kind != 0x07d3 || operation.data.len() != 28 {
+                if operation.kind != record_kind::GOBJ_CONSTRAINT || operation.data.len() != 28 {
                     continue;
                 }
                 let op = &bytes[operation.data.clone()];
@@ -260,10 +261,12 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
         };
         let auxiliary = records.get(size_index + 1);
         let resource_index = match auxiliary.map(|record| record.kind) {
-            Some(0x232e) if auxiliary.is_some_and(|record| record.data.is_empty()) => {
+            Some(record_kind::GOBJ_AUX_FLAG)
+                if auxiliary.is_some_and(|record| record.data.is_empty()) =>
+            {
                 size_index + 2
             }
-            Some(0x07d5)
+            Some(record_kind::GOBJ_LABEL)
                 if matches!(code, 99 | 100)
                     && auxiliary.is_some_and(|record| {
                         internal_image_label(&bytes[record.data.clone()])
@@ -350,7 +353,7 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
         let mut transform_index = index + 2;
         if records
             .get(transform_index)
-            .is_some_and(|record| record.kind == 0x07d5)
+            .is_some_and(|record| record.kind == record_kind::GOBJ_LABEL)
         {
             transform_index += 1;
         }
@@ -359,7 +362,7 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
         };
         let marker = records
             .get(transform_index + 1)
-            .filter(|record| record.kind == 0x232e);
+            .filter(|record| record.kind == record_kind::GOBJ_AUX_FLAG);
         let resource_index = transform_index + if marker.is_some() { 2 } else { 1 };
         let Some(resource_ref) = records.get(resource_index) else {
             continue;
@@ -558,7 +561,12 @@ impl ImageFile {
                     return None;
                 };
                 if [header.kind, refs.kind, size.kind, end.kind]
-                    != [OBJECT_HEADER, 0x07d2, IMAGE_SIZE, OBJECT_END]
+                    != [
+                        OBJECT_HEADER,
+                        record_kind::GOBJ_PARENTS,
+                        IMAGE_SIZE,
+                        OBJECT_END,
+                    ]
                     || header.data.len() != 28
                     || u32_at(bytes, header.data.start) as u16 != 108
                     || refs.data.len() != 12
@@ -645,13 +653,13 @@ impl ImageFile {
         for id in [top_left, bottom_right, bottom_left] {
             references.extend_from_slice(&id.to_le_bytes());
         }
-        put_record(&mut group, 0x07d2, &references)?;
+        put_record(&mut group, record_kind::GOBJ_PARENTS, &references)?;
         let mut size = Vec::with_capacity(16);
         for value in [dimensions.0, dimensions.1, dimensions.0, dimensions.1] {
             size.extend_from_slice(&value.to_le_bytes());
         }
         put_record(&mut group, IMAGE_SIZE, &size)?;
-        put_record(&mut group, 0x07d5, &INTERNAL_IMAGE_LABEL)?;
+        put_record(&mut group, record_kind::GOBJ_LABEL, &INTERNAL_IMAGE_LABEL)?;
         put_record(&mut group, IMAGE_RESOURCE, &0_u16.to_le_bytes())?;
         put_record(&mut group, OBJECT_END, &[])?;
 
@@ -695,18 +703,18 @@ impl ImageFile {
         put_record(&mut group, OBJECT_HEADER, &POINT_HEADER)?;
         let mut references = 1_u32.to_le_bytes().to_vec();
         references.extend_from_slice(&anchor.to_le_bytes());
-        put_record(&mut group, 0x07d2, &references)?;
+        put_record(&mut group, record_kind::GOBJ_PARENTS, &references)?;
         let mut operation = 99_u32.to_le_bytes().to_vec();
         for value in [scale_x, scale_y, sin.atan2(cos)] {
             operation.extend_from_slice(&value.to_le_bytes());
         }
-        put_record(&mut group, 0x07d3, &operation)?;
+        put_record(&mut group, record_kind::GOBJ_CONSTRAINT, &operation)?;
         let mut size = Vec::with_capacity(16);
         for value in [dimensions.0, dimensions.1, dimensions.0, dimensions.1] {
             size.extend_from_slice(&value.to_le_bytes());
         }
         put_record(&mut group, IMAGE_SIZE, &size)?;
-        put_record(&mut group, 0x07d5, &INTERNAL_IMAGE_LABEL)?;
+        put_record(&mut group, record_kind::GOBJ_LABEL, &INTERNAL_IMAGE_LABEL)?;
         put_record(&mut group, IMAGE_RESOURCE, &resource_id.to_le_bytes())?;
         put_record(&mut group, OBJECT_END, &[])?;
         Ok((group, picture_resource(png, dimensions)?))
@@ -730,7 +738,7 @@ impl ImageFile {
                 window[0].kind == OBJECT_HEADER
                     && window[0].data.len() == 28
                     && u32_at(template, window[0].data.start) as u16 == 108
-                    && window[1].kind == 0x07d2
+                    && window[1].kind == record_kind::GOBJ_PARENTS
                     && window[1].data.len() == 12
                     && window[2].kind == IMAGE_SIZE
                     && window[2].data.len() == 16

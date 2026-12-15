@@ -19,6 +19,7 @@ use crate::style_records::{
 };
 use crate::table_records::{CALCULATOR_PI, NumericUnit, ParameterCalculationGroup};
 use crate::value_equation_records::{EquationValue, ValueEquationKind};
+use sketchpad_format::record_kind;
 use std::fs;
 use std::path::Path;
 
@@ -42,7 +43,7 @@ fn expected_page(bytes: &[u8], page: usize) -> Vec<u8> {
     let record = records(bytes)
         .unwrap()
         .into_iter()
-        .find(|r| r.kind == 0x0384)
+        .find(|r| r.kind == record_kind::DOC_HEADER)
         .unwrap();
     expected[record.data.start + 16..record.data.start + 18]
         .copy_from_slice(&(page as u16).to_le_bytes());

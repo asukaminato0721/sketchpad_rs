@@ -2,6 +2,7 @@
 //! Unknown layouts and values are refused before writing.
 
 use sketchpad_format::put_record;
+use sketchpad_format::record_kind;
 use std::sync::OnceLock;
 
 mod calculation_tape;
@@ -124,7 +125,7 @@ pub fn format_numeric_value(value: f64, precision: usize) -> String {
 fn calculation_precision(bytes: &[u8]) -> Result<usize, String> {
     let record = records(bytes, 0)?
         .into_iter()
-        .find(|record| record.kind == 0x0907)
+        .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
         .ok_or("Missing calculation precision")?;
     let field = bytes
         .get(record.payload + 28..record.payload + 30)
@@ -142,7 +143,7 @@ fn calculation_bytes_with_precision(bytes: &[u8], precision: u16) -> Result<Vec<
     }
     let record = records(bytes, 0)?
         .into_iter()
-        .find(|record| record.kind == 0x0907)
+        .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
         .ok_or("Missing calculation precision")?;
     let mut updated = bytes.to_vec();
     let field = updated
@@ -185,13 +186,13 @@ fn object_group_slice(document: &[u8], ordinal: usize) -> &[u8] {
     let rs = records(document, 4).unwrap();
     let start = rs
         .iter()
-        .filter(|r| r.kind == 0x07d0)
+        .filter(|r| r.kind == record_kind::GOBJ_HEADER)
         .nth(ordinal - 1)
         .unwrap()
         .start;
     let end = rs
         .iter()
-        .filter(|r| r.kind == 0x07d7)
+        .filter(|r| r.kind == record_kind::GOBJ_END)
         .nth(ordinal - 1)
         .unwrap()
         .end;
@@ -480,7 +481,7 @@ impl ParameterGroup {
             label.push(0);
         }
         let mut updated = group.bytes[..rs[2].start].to_vec();
-        put_record(&mut updated, 0x07d5, &label);
+        put_record(&mut updated, record_kind::GOBJ_LABEL, &label);
         updated.extend_from_slice(&group.bytes[rs[2].end..]);
         let changed = records(&updated, 0)?;
         let bbox = changed[4].payload;
@@ -506,16 +507,43 @@ impl ParameterGroup {
         let kinds = rs.iter().map(|r| r.kind).collect::<Vec<_>>();
         if !matches!(
             kinds.as_slice(),
-            [0x07d0, 0x0907, 0x07d5, 0x07d8, 0x08a3, 0x07d7]
-                | [0x07d0, 0x0907, 0x07d8, 0x08a3, 0x07d7]
-                | [0x07d0, 0x0907, 0x07d5, 0x07d8, 0x08a3, 0x232e, 0x07d7]
-        ) || rs.iter().any(|r| r.kind == 0x232e && r.end != r.payload)
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::NUMBER_BOX,
+                record_kind::GOBJ_END
+            ] | [
+                record_kind::GOBJ_HEADER,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::NUMBER_BOX,
+                record_kind::GOBJ_END
+            ] | [
+                record_kind::GOBJ_HEADER,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::NUMBER_BOX,
+                record_kind::GOBJ_AUX_FLAG,
+                record_kind::GOBJ_END
+            ]
+        ) || rs
+            .iter()
+            .any(|r| r.kind == record_kind::GOBJ_AUX_FLAG && r.end != r.payload)
         {
             return Err("Unsupported parameter record sequence".into());
         }
-        let font = rs.iter().find(|r| r.kind == 0x07d8).unwrap();
-        let bbox_record = rs.iter().find(|r| r.kind == 0x08a3).unwrap();
-        let label_record = rs.iter().find(|r| r.kind == 0x07d5);
+        let font = rs
+            .iter()
+            .find(|r| r.kind == record_kind::GOBJ_LABEL_STYLE)
+            .unwrap();
+        let bbox_record = rs
+            .iter()
+            .find(|r| r.kind == record_kind::NUMBER_BOX)
+            .unwrap();
+        let label_record = rs.iter().find(|r| r.kind == record_kind::GOBJ_LABEL);
         let payload_len = rs[1].data_end - rs[1].payload;
         if !(94..=156).contains(&payload_len) || !payload_len.is_multiple_of(2) {
             return Err("Unsupported parameter value length".into());
@@ -682,16 +710,19 @@ impl ParameterGroup {
         }
         let rs = records(&self.bytes, 0)?;
         let mut bytes = Vec::new();
-        for record in rs.into_iter().filter(|record| record.kind != 0x07d5) {
-            if record.kind == 0x07d8 {
-                put_record(&mut bytes, 0x07d5, &label);
+        for record in rs
+            .into_iter()
+            .filter(|record| record.kind != record_kind::GOBJ_LABEL)
+        {
+            if record.kind == record_kind::GOBJ_LABEL_STYLE {
+                put_record(&mut bytes, record_kind::GOBJ_LABEL, &label);
             }
             bytes.extend_from_slice(&self.bytes[record.start..record.end]);
         }
         let updated = records(&bytes, 0)?;
         let bbox = updated
             .iter()
-            .find(|record| record.kind == 0x08a3)
+            .find(|record| record.kind == record_kind::NUMBER_BOX)
             .ok_or("Missing parameter caption box")?
             .payload;
         let anchor = self.anchor();
@@ -786,7 +817,7 @@ impl ParameterGroup {
         let scale = self.native_unit_scale();
         let right = rs
             .iter()
-            .find(|record| record.kind == 0x08a3)
+            .find(|record| record.kind == record_kind::NUMBER_BOX)
             .unwrap()
             .payload
             + 4;
@@ -972,10 +1003,15 @@ impl ParameterGroup {
         payload[36..40].copy_from_slice(&inner_length.to_le_bytes());
         payload[44..46].copy_from_slice(&(words.len() as u16).to_le_bytes());
         let mut updated = self.bytes[..rs[1].start].to_vec();
-        put_record(&mut updated, 0x0907, &payload);
+        put_record(&mut updated, record_kind::CALCULATION_PAYLOAD, &payload);
         updated.extend_from_slice(&self.bytes[rs[1].end..]);
         let changed = records(&updated, 0)?;
-        let right = changed.iter().find(|r| r.kind == 0x08a3).unwrap().payload + 4;
+        let right = changed
+            .iter()
+            .find(|r| r.kind == record_kind::NUMBER_BOX)
+            .unwrap()
+            .payload
+            + 4;
         let old_right = i16::from_le_bytes(updated[right..right + 2].try_into().unwrap());
         let new_right =
             i16::try_from(i32::from(old_right) + if resize_caption { width_delta } else { 0 })
@@ -1002,7 +1038,11 @@ impl ParameterGroup {
 
     pub fn bbox(&self) -> ((i16, i16), (i16, i16)) {
         let rs = records(&self.bytes, 0).unwrap();
-        let at = rs.iter().find(|r| r.kind == 0x08a3).unwrap().payload;
+        let at = rs
+            .iter()
+            .find(|r| r.kind == record_kind::NUMBER_BOX)
+            .unwrap()
+            .payload;
         let word = |offset| {
             i16::from_le_bytes(self.bytes[at + offset..at + offset + 2].try_into().unwrap())
         };
@@ -1016,7 +1056,11 @@ impl ParameterGroup {
             i32::from(anchor.0) - i32::from(before.0),
             i32::from(anchor.1) - i32::from(before.1),
         );
-        let bbox = rs.iter().find(|r| r.kind == 0x08a3).unwrap().payload;
+        let bbox = rs
+            .iter()
+            .find(|r| r.kind == record_kind::NUMBER_BOX)
+            .unwrap()
+            .payload;
         let mut updates = Vec::new();
         for (index, difference) in [(0, delta.0), (2, delta.1), (4, delta.0), (6, delta.1)] {
             let old = i16::from_le_bytes(
@@ -1114,7 +1158,13 @@ impl LengthPairCalculationGroup {
         let rs = records(bytes, 0)?;
         if bytes.len() != template.len()
             || rs.iter().map(|r| r.kind).collect::<Vec<_>>()
-                != [0x07d0, 0x07d2, 0x0907, 0x07d8, 0x07d7]
+                != [
+                    record_kind::GOBJ_HEADER,
+                    record_kind::GOBJ_PARENTS,
+                    record_kind::CALCULATION_PAYLOAD,
+                    record_kind::GOBJ_LABEL_STYLE,
+                    record_kind::GOBJ_END,
+                ]
             || rs.iter().map(|r| r.end - r.payload).collect::<Vec<_>>() != [28, 12, 98, 2, 0]
             || bytes[48..52] == [0; 4]
             || bytes[52..56] == [0; 4]
@@ -1747,7 +1797,7 @@ pub(crate) fn calculation_expression_only_edit(
         }
         let a = &before[old.payload..old.end];
         let b = &after[new.payload..new.end];
-        if old.kind == 0x0907 {
+        if old.kind == record_kind::CALCULATION_PAYLOAD {
             if a.len() < 92
                 || b.len() < 92
                 || [0..36, 40..44, 46..92]
@@ -1887,7 +1937,7 @@ impl ParameterCalculationGroup {
     pub(crate) fn with_label(&self, label: &crate::text_records::LabelAux) -> Result<Self, String> {
         let entries = records(&self.bytes, 0)?;
         if entries.iter().any(|record| {
-            record.kind == 0x07d5
+            record.kind == record_kind::GOBJ_LABEL
                 && &self.bytes[record.payload
                     ..record.payload
                         + u32::from_le_bytes(
@@ -1899,12 +1949,16 @@ impl ParameterCalculationGroup {
         }) {
             return Ok(self.clone());
         }
-        let has_label = entries.iter().any(|record| record.kind == 0x07d5);
+        let has_label = entries
+            .iter()
+            .any(|record| record.kind == record_kind::GOBJ_LABEL);
         let mut bytes = Vec::new();
         for record in entries {
-            if record.kind == 0x07d5 || (!has_label && record.kind == 0x07d8) {
-                put_record(&mut bytes, 0x07d5, label.payload());
-                if record.kind == 0x07d5 {
+            if record.kind == record_kind::GOBJ_LABEL
+                || (!has_label && record.kind == record_kind::GOBJ_LABEL_STYLE)
+            {
+                put_record(&mut bytes, record_kind::GOBJ_LABEL, label.payload());
+                if record.kind == record_kind::GOBJ_LABEL {
                     continue;
                 }
             }
@@ -1958,7 +2012,7 @@ impl ParameterCalculationGroup {
             payload.extend_from_slice(&word.to_le_bytes());
         }
         let mut bytes = base[..rs[2].start].to_vec();
-        put_record(&mut bytes, 0x0907, &payload);
+        put_record(&mut bytes, record_kind::CALCULATION_PAYLOAD, &payload);
         bytes.extend_from_slice(&base[rs[2].end..]);
         bytes[48..52].copy_from_slice(&source.to_le_bytes());
         bytes[72..74].copy_from_slice(&anchor.0.to_le_bytes());
@@ -2019,7 +2073,7 @@ impl ParameterCalculationGroup {
         for id in sources {
             refs.extend_from_slice(&id.to_le_bytes());
         }
-        put_record(&mut bytes, 0x07d2, &refs);
+        put_record(&mut bytes, record_kind::GOBJ_PARENTS, &refs);
         let mut payload = base[rs[2].payload..rs[2].end].to_vec();
         payload.truncate(92);
         payload[12..14].copy_from_slice(&anchor.0.to_le_bytes());
@@ -2029,7 +2083,7 @@ impl ParameterCalculationGroup {
         for word in words {
             payload.extend_from_slice(&word.to_le_bytes());
         }
-        put_record(&mut bytes, 0x0907, &payload);
+        put_record(&mut bytes, record_kind::CALCULATION_PAYLOAD, &payload);
         bytes.extend_from_slice(&base[rs[2].end..]);
         bytes[16..18].copy_from_slice(&unit.subtype().to_le_bytes());
         let mut parsed = Self::parse(&bytes)?;
@@ -2043,7 +2097,7 @@ impl ParameterCalculationGroup {
         let rs = records(bytes, 0)?;
         let reference = rs.get(1).ok_or("Missing calculation references")?;
         let payload = &bytes[reference.payload..reference.end];
-        if reference.kind != 0x07d2 || payload.len() < 8 {
+        if reference.kind != record_kind::GOBJ_PARENTS || payload.len() < 8 {
             return Err("Missing calculation references".into());
         }
         let count = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
@@ -2056,7 +2110,7 @@ impl ParameterCalculationGroup {
         let mut normalized = bytes[..reference.start].to_vec();
         let mut refs = 1_u32.to_le_bytes().to_vec();
         refs.extend_from_slice(&payload[4..8]);
-        put_record(&mut normalized, 0x07d2, &refs);
+        put_record(&mut normalized, record_kind::GOBJ_PARENTS, &refs);
         normalized.extend_from_slice(&bytes[reference.end..]);
         Self::validate_single_layout(&normalized)?;
         let expression = Self::parse_expression(bytes, count)?;
@@ -2086,15 +2140,41 @@ impl ParameterCalculationGroup {
         let rs = records(bytes, 0)?;
         let kinds = rs.iter().map(|r| r.kind).collect::<Vec<_>>();
         let font_index = match kinds.as_slice() {
-            [0x07d0, 0x07d2, 0x0907, 0x07d8, 0x07d7] => 3,
-            [0x07d0, 0x07d2, 0x0907, 0x07d8, 0x232e, 0x07d7] if rs[4].payload == rs[4].end => 3,
-            [0x07d0, 0x07d2, 0x0907, 0x07d5, 0x07d8, 0x07d7] => {
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END,
+            ] => 3,
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_AUX_FLAG,
+                record_kind::GOBJ_END,
+            ] if rs[4].payload == rs[4].end => 3,
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END,
+            ] => {
                 crate::text_records::LabelAux::parse(&bytes[rs[3].payload..rs[3].end])?;
                 4
             }
-            [0x07d0, 0x07d2, 0x0907, 0x07d5, 0x07d8, 0x232e, 0x07d7]
-                if rs[5].payload == rs[5].end =>
-            {
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_AUX_FLAG,
+                record_kind::GOBJ_END,
+            ] if rs[5].payload == rs[5].end => {
                 crate::text_records::LabelAux::parse(&bytes[rs[3].payload..rs[3].end])?;
                 4
             }
@@ -2308,7 +2388,7 @@ impl ParameterCalculationGroup {
             payload.extend_from_slice(&word.to_le_bytes());
         }
         let mut bytes = self.bytes[..record.start].to_vec();
-        put_record(&mut bytes, 0x0907, &payload);
+        put_record(&mut bytes, record_kind::CALCULATION_PAYLOAD, &payload);
         bytes.extend_from_slice(&self.bytes[record.end..]);
         let parsed = Self::parse(&bytes)?.with_source_units(units)?;
         if parsed.source_kinds()? != self.source_kinds()? {
@@ -2435,7 +2515,7 @@ impl ParameterCalculationGroup {
         let rs = records(&bytes, 0)?;
         let at = rs
             .iter()
-            .find(|record| record.kind == 0x07d8)
+            .find(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
             .ok_or("Missing numeric caption font")?
             .payload;
         bytes[at..at + 2].copy_from_slice(&index.to_le_bytes());
@@ -2539,7 +2619,13 @@ impl MeasuredCalculationGroup {
         let digit_count = (bytes.len() - 174) / 2;
         let records = records(bytes, 0)?;
         if records.iter().map(|record| record.kind).collect::<Vec<_>>()
-            != [0x07d0, 0x07d2, 0x0907, 0x07d8, 0x07d7]
+            != [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END,
+            ]
             || records[0].end - records[0].payload != 28
             || records[1].end - records[1].payload != 8
             || records[2].end - records[2].payload != 96 + 2 * digit_count
@@ -2625,7 +2711,9 @@ impl CalculationGroup {
     /// The explicitly stored calculation name, without inventing a caption.
     pub fn name(&self) -> Option<&str> {
         let rs = records(&self.bytes, 0).ok()?;
-        let label = rs.iter().find(|record| record.kind == 0x07d5)?;
+        let label = rs
+            .iter()
+            .find(|record| record.kind == record_kind::GOBJ_LABEL)?;
         let len = u16::from_le_bytes(
             self.bytes[label.payload + 22..label.payload + 24]
                 .try_into()
@@ -2657,7 +2745,7 @@ impl CalculationGroup {
             payload.extend_from_slice(&word.to_le_bytes());
         }
         let mut bytes = self.bytes[..rs[1].start].to_vec();
-        put_record(&mut bytes, 0x0907, &payload);
+        put_record(&mut bytes, record_kind::CALCULATION_PAYLOAD, &payload);
         bytes.extend_from_slice(&self.bytes[rs[1].end..]);
         let parsed = Self::parse(&bytes)?;
         *self = parsed;
@@ -2695,7 +2783,7 @@ impl CalculationGroup {
             payload.extend_from_slice(&word.to_le_bytes());
         }
         let mut bytes = base.bytes[..rs[1].start].to_vec();
-        put_record(&mut bytes, 0x0907, &payload);
+        put_record(&mut bytes, record_kind::CALCULATION_PAYLOAD, &payload);
         bytes.extend_from_slice(&base.bytes[rs[1].end..]);
         if words.contains(&0x0100) || matches!(unit, NumericUnit::Length | NumericUnit::Area) {
             bytes[16..18].copy_from_slice(&unit.subtype().to_le_bytes());
@@ -2794,7 +2882,7 @@ impl CalculationGroup {
         let inner_length = (payload.len() - 32) as u32;
         payload[36..40].copy_from_slice(&inner_length.to_le_bytes());
         let mut bytes = group.bytes[..rs[1].start].to_vec();
-        put_record(&mut bytes, 0x0907, &payload);
+        put_record(&mut bytes, record_kind::CALCULATION_PAYLOAD, &payload);
         bytes.extend_from_slice(&group.bytes[rs[1].end..]);
         group.bytes = bytes;
         let bbox = records(&group.bytes, 0)?[3].payload;
@@ -2824,8 +2912,21 @@ impl CalculationGroup {
         calculation_precision(bytes)?;
         let rs = records(bytes, 0)?;
         let font_index = match rs.iter().map(|r| r.kind).collect::<Vec<_>>().as_slice() {
-            [0x07d0, 0x0907, 0x07d8, 0x08a3, 0x07d7] => 2,
-            [0x07d0, 0x0907, 0x07d5, 0x07d8, 0x08a3, 0x07d7] => {
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::NUMBER_BOX,
+                record_kind::GOBJ_END,
+            ] => 2,
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::CALCULATION_PAYLOAD,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::NUMBER_BOX,
+                record_kind::GOBJ_END,
+            ] => {
                 crate::text_records::LabelAux::parse(&bytes[rs[2].payload..rs[2].end])?;
                 3
             }
@@ -2963,7 +3064,7 @@ impl CalculationGroup {
         let rs = records(&self.bytes, 0).unwrap();
         let at = rs
             .iter()
-            .find(|record| record.kind == 0x08a3)
+            .find(|record| record.kind == record_kind::NUMBER_BOX)
             .unwrap()
             .payload;
         let word = |offset| {
@@ -2977,7 +3078,7 @@ impl CalculationGroup {
         let before = self.anchor();
         let bbox = rs
             .iter()
-            .find(|record| record.kind == 0x08a3)
+            .find(|record| record.kind == record_kind::NUMBER_BOX)
             .unwrap()
             .payload;
         let delta = (
@@ -3021,22 +3122,30 @@ fn append_to_blank(blank: &[u8], group: &[u8]) -> Result<Vec<u8>, String> {
     let rs = records(blank, 4)?;
     let preamble = rs
         .iter()
-        .find(|r| r.kind == 0x03e8)
+        .find(|r| r.kind == record_kind::PAGE_START)
         .ok_or("Missing page preamble")?;
-    if rs.iter().filter(|r| r.kind == 0x03e8).count() != 1
-        || rs.iter().any(|r| r.kind == 0x07d0)
+    if rs
+        .iter()
+        .filter(|r| r.kind == record_kind::PAGE_START)
+        .count()
+        != 1
+        || rs.iter().any(|r| r.kind == record_kind::GOBJ_HEADER)
         || blank.get(preamble.payload + 24..preamble.payload + 28) != Some(&0_u32.to_le_bytes())
     {
         return Err("Expected blank one-page document".into());
     }
     let trailer = rs
         .iter()
-        .find(|r| r.kind == 0x03e9)
+        .find(|r| r.kind == record_kind::PAGE_END)
         .ok_or("Missing page trailer")?;
     let mut output = blank.to_vec();
     output[preamble.payload + 24..preamble.payload + 28].copy_from_slice(&1_u32.to_le_bytes());
     let mut insertion = group.to_vec();
-    put_record(&mut insertion, 0x2328, &1_u32.to_le_bytes());
+    put_record(
+        &mut insertion,
+        record_kind::LAST_MOVED_OBJECT,
+        &1_u32.to_le_bytes(),
+    );
     output.splice(trailer.start..trailer.start, insertion);
     records(&output, 4)?;
     Ok(output)
@@ -3102,11 +3211,19 @@ fn canonical_table_values(
     let mut refs = base[rs[1].payload..rs[1].end].to_vec();
     refs[4..8].copy_from_slice(&source.to_le_bytes());
     let mut group = Vec::new();
-    put_record(&mut group, 0x07d0, &base[rs[0].payload..rs[0].end]);
-    put_record(&mut group, 0x07d2, &refs);
-    put_record(&mut group, 0x090d, &layout);
-    put_record(&mut group, 0x07d8, &base[rs[3].payload..rs[3].end]);
-    put_record(&mut group, 0x07d7, &[]);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_HEADER,
+        &base[rs[0].payload..rs[0].end],
+    );
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &refs);
+    put_record(&mut group, record_kind::TABLE_LAYOUT, &layout);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_LABEL_STYLE,
+        &base[rs[3].payload..rs[3].end],
+    );
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     Ok(group)
 }
 
@@ -3202,14 +3319,22 @@ fn canonical_pair_table(
     let length = layout.len() as u32;
     layout[4..8].copy_from_slice(&length.to_le_bytes());
     let mut group = Vec::new();
-    put_record(&mut group, 0x07d0, &base[rs[0].payload..rs[0].end]);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_HEADER,
+        &base[rs[0].payload..rs[0].end],
+    );
     let mut refs = base[rs[1].payload..rs[1].end].to_vec();
     refs[4..8].copy_from_slice(&sources[0].to_le_bytes());
     refs[8..12].copy_from_slice(&sources[1].to_le_bytes());
-    put_record(&mut group, 0x07d2, &refs);
-    put_record(&mut group, 0x090d, &layout);
-    put_record(&mut group, 0x07d8, &base[rs[3].payload..rs[3].end]);
-    put_record(&mut group, 0x07d7, &[]);
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &refs);
+    put_record(&mut group, record_kind::TABLE_LAYOUT, &layout);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_LABEL_STYLE,
+        &base[rs[3].payload..rs[3].end],
+    );
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     Ok(group)
 }
 
@@ -3368,11 +3493,19 @@ fn canonical_indexed_table(
     let mut refs = base[rs[1].payload..rs[1].end].to_vec();
     refs[4..8].copy_from_slice(&source.to_le_bytes());
     let mut group = Vec::new();
-    put_record(&mut group, 0x07d0, &base[rs[0].payload..rs[0].end]);
-    put_record(&mut group, 0x07d2, &refs);
-    put_record(&mut group, 0x090d, &layout);
-    put_record(&mut group, 0x07d8, &font.to_le_bytes());
-    put_record(&mut group, 0x07d7, &[]);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_HEADER,
+        &base[rs[0].payload..rs[0].end],
+    );
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &refs);
+    put_record(&mut group, record_kind::TABLE_LAYOUT, &layout);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_LABEL_STYLE,
+        &font.to_le_bytes(),
+    );
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     Ok(group)
 }
 
@@ -3407,11 +3540,19 @@ fn canonical_named_table(
     let mut refs = base[rs[1].payload..rs[1].end].to_vec();
     refs[4..8].copy_from_slice(&source.to_le_bytes());
     let mut group = Vec::new();
-    put_record(&mut group, 0x07d0, &base[rs[0].payload..rs[0].end]);
-    put_record(&mut group, 0x07d2, &refs);
-    put_record(&mut group, 0x090d, &layout);
-    put_record(&mut group, 0x07d8, &font.to_le_bytes());
-    put_record(&mut group, 0x07d7, &[]);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_HEADER,
+        &base[rs[0].payload..rs[0].end],
+    );
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &refs);
+    put_record(&mut group, record_kind::TABLE_LAYOUT, &layout);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_LABEL_STYLE,
+        &font.to_le_bytes(),
+    );
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     Ok(group)
 }
 
@@ -3562,7 +3703,10 @@ fn general_table_cells(layout: &[u8], source_count: usize) -> Option<Vec<Vec<Str
 impl TableGroup {
     pub(crate) fn font_reference(&self) -> u16 {
         let rs = records(&self.bytes, 0).unwrap();
-        let font = rs.iter().find(|record| record.kind == 0x07d8).unwrap();
+        let font = rs
+            .iter()
+            .find(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
+            .unwrap();
         u16::from_le_bytes(self.bytes[font.payload..font.end].try_into().unwrap())
     }
 
@@ -3570,7 +3714,7 @@ impl TableGroup {
         let rs = records(&self.bytes, 0)?;
         let record = rs
             .iter()
-            .find(|record| record.kind == 0x07d8)
+            .find(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
             .filter(|record| record.end - record.payload == 2)
             .ok_or("Invalid table font reference")?;
         self.bytes[record.payload..record.end].copy_from_slice(&font.to_le_bytes());
@@ -3641,7 +3785,14 @@ impl TableGroup {
 
     pub fn parse_pair(bytes: &[u8]) -> Result<Self, String> {
         let rs = records(bytes, 0)?;
-        if rs.iter().map(|r| r.kind).collect::<Vec<_>>() != [0x07d0, 0x07d2, 0x090d, 0x07d8, 0x07d7]
+        if rs.iter().map(|r| r.kind).collect::<Vec<_>>()
+            != [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::TABLE_LAYOUT,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END,
+            ]
             || rs[1].end - rs[1].payload != 12
             || rs[2].end - rs[2].payload < 100
         {
@@ -3712,8 +3863,20 @@ impl TableGroup {
         let kinds = rs.iter().map(|record| record.kind).collect::<Vec<_>>();
         if !matches!(
             kinds.as_slice(),
-            [0x07d0, 0x07d2, 0x090d, 0x07d8, 0x07d7]
-                | [0x07d0, 0x07d2, 0x090d, 0x07d5, 0x07d8, 0x07d7]
+            [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::TABLE_LAYOUT,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END
+            ] | [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::TABLE_LAYOUT,
+                record_kind::GOBJ_LABEL,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END
+            ]
         ) {
             return Err("Unsupported general table record sequence".into());
         }
@@ -3738,15 +3901,24 @@ impl TableGroup {
         {
             return Err("Invalid general table sources".into());
         }
-        let layout_record = rs.iter().find(|record| record.kind == 0x090d).unwrap();
+        let layout_record = rs
+            .iter()
+            .find(|record| record.kind == record_kind::TABLE_LAYOUT)
+            .unwrap();
         let layout = &bytes[layout_record.payload..layout_record.end];
         if general_table_cells(layout, count).is_none() {
             return Err("Invalid general table layout".into());
         }
-        if let Some(label) = rs.iter().find(|record| record.kind == 0x07d5) {
+        if let Some(label) = rs
+            .iter()
+            .find(|record| record.kind == record_kind::GOBJ_LABEL)
+        {
             crate::text_records::LabelAux::parse(&bytes[label.payload..label.end])?;
         }
-        let font = rs.iter().find(|record| record.kind == 0x07d8).unwrap();
+        let font = rs
+            .iter()
+            .find(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
+            .unwrap();
         if font.end - font.payload != 2 || rs.last().unwrap().end != rs.last().unwrap().payload {
             return Err("Invalid general table presentation".into());
         }
@@ -3757,7 +3929,9 @@ impl TableGroup {
 
     pub fn general_source_ids(&self) -> Option<Vec<u32>> {
         let rs = records(&self.bytes, 0).ok()?;
-        let references = rs.iter().find(|record| record.kind == 0x07d2)?;
+        let references = rs
+            .iter()
+            .find(|record| record.kind == record_kind::GOBJ_PARENTS)?;
         let payload = &self.bytes[references.payload..references.end];
         let count = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?) as usize;
         (count >= 2 && payload.len() == 4 + count * 4).then(|| {
@@ -3771,7 +3945,9 @@ impl TableGroup {
     pub fn general_cells(&self) -> Option<Vec<Vec<String>>> {
         let sources = self.general_source_ids()?;
         let rs = records(&self.bytes, 0).ok()?;
-        let layout = rs.iter().find(|record| record.kind == 0x090d)?;
+        let layout = rs
+            .iter()
+            .find(|record| record.kind == record_kind::TABLE_LAYOUT)?;
         general_table_cells(&self.bytes[layout.payload..layout.end], sources.len())
     }
 
@@ -3780,7 +3956,7 @@ impl TableGroup {
         let rs = records(&group.bytes, 0)?;
         let references = rs
             .iter()
-            .find(|record| record.kind == 0x07d2)
+            .find(|record| record.kind == record_kind::GOBJ_PARENTS)
             .ok_or("Missing general table sources")?;
         let count = u32::from_le_bytes(
             group.bytes[references.payload..references.payload + 4]
@@ -3900,7 +4076,14 @@ impl TableGroup {
 
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let rs = records(bytes, 0)?;
-        if rs.iter().map(|r| r.kind).collect::<Vec<_>>() != [0x07d0, 0x07d2, 0x090d, 0x07d8, 0x07d7]
+        if rs.iter().map(|r| r.kind).collect::<Vec<_>>()
+            != [
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::TABLE_LAYOUT,
+                record_kind::GOBJ_LABEL_STYLE,
+                record_kind::GOBJ_END,
+            ]
         {
             return Err("Unsupported table record sequence".into());
         }
@@ -4131,7 +4314,7 @@ impl TableGroup {
         let mut group = self.clone();
         let rs = records(&group.bytes, 0)?;
         let references = rs.get(1).ok_or("Missing table references")?;
-        if references.kind != 0x07d2 {
+        if references.kind != record_kind::GOBJ_PARENTS {
             return Err("Missing table source references".into());
         }
         let count = match references.end - references.payload {
@@ -4165,7 +4348,7 @@ impl TableGroup {
         let rs = records(&self.bytes, 0).unwrap();
         let at = rs
             .iter()
-            .find(|record| record.kind == 0x090d)
+            .find(|record| record.kind == record_kind::TABLE_LAYOUT)
             .unwrap()
             .payload
             + 12;
@@ -4179,7 +4362,7 @@ impl TableGroup {
         let rs = records(&self.bytes, 0).unwrap();
         let at = rs
             .iter()
-            .find(|record| record.kind == 0x090d)
+            .find(|record| record.kind == record_kind::TABLE_LAYOUT)
             .unwrap()
             .payload
             + 12;
@@ -4205,27 +4388,48 @@ pub fn append_default_parameter_table(
     let base = records(DEFAULT_PARAMETER, 4)?;
     let preamble = rs
         .iter()
-        .find(|r| r.kind == 0x03e8)
+        .find(|r| r.kind == record_kind::PAGE_START)
         .ok_or("Missing page preamble")?;
-    if rs.iter().filter(|r| r.kind == 0x03e8).count() != 1
-        || rs.iter().filter(|r| r.kind == 0x07d0).count() != 1
+    if rs
+        .iter()
+        .filter(|r| r.kind == record_kind::PAGE_START)
+        .count()
+        != 1
+        || rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+            .count()
+            != 1
         || document.get(preamble.payload + 24..preamble.payload + 28) != Some(&1_u32.to_le_bytes())
     {
         return Err("Expected one-page one-parameter document".into());
     }
-    let start = rs.iter().position(|r| r.kind == 0x07d0).unwrap();
+    let start = rs
+        .iter()
+        .position(|r| r.kind == record_kind::GOBJ_HEADER)
+        .unwrap();
     let end = rs[start..]
         .iter()
-        .position(|r| r.kind == 0x07d7)
+        .position(|r| r.kind == record_kind::GOBJ_END)
         .map(|n| start + n)
         .ok_or("Unterminated parameter")?;
     let param = &rs[start..=end];
     if param.iter().map(|r| r.kind).collect::<Vec<_>>()
-        != [0x07d0, 0x0907, 0x07d5, 0x07d8, 0x08a3, 0x07d7]
+        != [
+            record_kind::GOBJ_HEADER,
+            record_kind::CALCULATION_PAYLOAD,
+            record_kind::GOBJ_LABEL,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::NUMBER_BOX,
+            record_kind::GOBJ_END,
+        ]
     {
         return Err("Unsupported parameter layout".into());
     }
-    let baseline_start = base.iter().position(|r| r.kind == 0x07d0).unwrap();
+    let baseline_start = base
+        .iter()
+        .position(|r| r.kind == record_kind::GOBJ_HEADER)
+        .unwrap();
     let baseline = &base[baseline_start..baseline_start + param.len()];
     let actual = &document[param[1].payload..param[1].end];
     let expected = &DEFAULT_PARAMETER[baseline[1].payload..baseline[1].end];
@@ -4241,7 +4445,7 @@ pub fn append_default_parameter_table(
     }
     let selection = rs
         .iter()
-        .find(|r| r.kind == 0x2328 && r.start > param[5].start)
+        .find(|r| r.kind == record_kind::LAST_MOVED_OBJECT && r.start > param[5].start)
         .ok_or("Missing parameter selection record")?;
     if selection.end - selection.payload != 4
         || document[selection.payload..selection.end] != 1_u32.to_le_bytes()
@@ -4885,8 +5089,18 @@ mod tests {
         TableGroup::parse(table.as_bytes()).unwrap();
         let dragged = include_bytes!("../../../tests/fixtures/table_table_dragged.gsp");
         let rs = records(dragged, 4).unwrap();
-        let start = rs.iter().filter(|r| r.kind == 0x07d0).nth(1).unwrap().start;
-        let end = rs.iter().filter(|r| r.kind == 0x07d7).nth(1).unwrap().end;
+        let start = rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+            .nth(1)
+            .unwrap()
+            .start;
+        let end = rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_END)
+            .nth(1)
+            .unwrap()
+            .end;
         assert_eq!(table.as_bytes(), &dragged[start..end]);
     }
 
@@ -4895,8 +5109,18 @@ mod tests {
         let source = include_bytes!("../../../tests/fixtures/table_parameter_default.gsp");
         let output = append_default_parameter_table(source, (100, 116)).unwrap();
         let rs = records(&output, 4).unwrap();
-        let start = rs.iter().filter(|r| r.kind == 0x07d0).nth(1).unwrap().start;
-        let end = rs.iter().filter(|r| r.kind == 0x07d7).nth(1).unwrap().end;
+        let start = rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+            .nth(1)
+            .unwrap()
+            .start;
+        let end = rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_END)
+            .nth(1)
+            .unwrap()
+            .end;
         assert_eq!(
             TableGroup::parse(&output[start..end]).unwrap().anchor(),
             (100, 116)
@@ -4918,8 +5142,18 @@ mod tests {
         assert_eq!(table.rows(), 2);
         let original = include_bytes!("../../../tests/fixtures/table_parameter_two_rows.gsp");
         let rs = records(original, 4).unwrap();
-        let start = rs.iter().filter(|r| r.kind == 0x07d0).nth(1).unwrap().start;
-        let end = rs.iter().filter(|r| r.kind == 0x07d7).nth(1).unwrap().end;
+        let start = rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+            .nth(1)
+            .unwrap()
+            .start;
+        let end = rs
+            .iter()
+            .filter(|r| r.kind == record_kind::GOBJ_END)
+            .nth(1)
+            .unwrap()
+            .end;
         assert_eq!(table.as_bytes(), &original[start..end]);
         TableGroup::parse(table.as_bytes()).unwrap();
         table.remove_last_snapshot().unwrap();
@@ -4948,7 +5182,7 @@ mod tests {
         let rs = records(&parameter.bytes, 0).unwrap();
         let right = rs
             .iter()
-            .find(|record| record.kind == 0x08a3)
+            .find(|record| record.kind == record_kind::NUMBER_BOX)
             .unwrap()
             .payload
             + 4;
@@ -5264,7 +5498,7 @@ pub(crate) fn numeric_caption_font_index(bytes: &[u8]) -> Result<usize, String> 
     let rs = records(bytes, 0)?;
     let record = rs
         .iter()
-        .find(|record| record.kind == 0x07d8)
+        .find(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
         .ok_or("Missing numeric caption font")?;
     if record.end - record.payload != 2 {
         return Err("Unsupported numeric caption font record".into());

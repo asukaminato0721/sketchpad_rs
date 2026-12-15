@@ -1,11 +1,12 @@
 use super::{Document, Kind, records};
+use sketchpad_format::record_kind;
 
 pub(super) fn parameter_name_counter(bytes: &[u8], target_page: usize) -> Option<u32> {
-    page_name_counter(bytes, target_page, 0x0960)
+    page_name_counter(bytes, target_page, record_kind::PARAMETER_COUNTER)
 }
 
 pub(super) fn measurement_name_counter(bytes: &[u8], target_page: usize) -> Option<u32> {
-    page_name_counter(bytes, target_page, 0x0967)
+    page_name_counter(bytes, target_page, record_kind::MEASUREMENT_COUNTER)
 }
 
 fn page_name_counter(bytes: &[u8], target_page: usize, kind: u32) -> Option<u32> {
@@ -13,7 +14,7 @@ fn page_name_counter(bytes: &[u8], target_page: usize, kind: u32) -> Option<u32>
     let mut counter = None;
     let entries = records(bytes).ok()?;
     for record in super::embedded_tools::document_records(&entries) {
-        if record.kind == 0x03e8 {
+        if record.kind == record_kind::PAGE_START {
             page = Some(page.map_or(0, |page| page + 1));
             if page.is_some_and(|page| page > target_page) {
                 break;
@@ -64,10 +65,10 @@ impl Document {
         let mut page = None;
         let mut location = None;
         for record in super::embedded_tools::document_records(&entries) {
-            if record.kind == 0x03e8 {
+            if record.kind == record_kind::PAGE_START {
                 page = Some(page.map_or(0, |page| page + 1));
             }
-            if page == Some(self.active_page) && record.kind == 0x0960 {
+            if page == Some(self.active_page) && record.kind == record_kind::PARAMETER_COUNTER {
                 location = Some(record.data.start + 2);
                 break;
             }

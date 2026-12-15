@@ -3,6 +3,74 @@
 
 use std::fmt;
 
+/// Named GSP4/GSP5 binary stream record tags, grouped by Sketchpad's internal
+/// numeric ranges (900s document/page shell, 1000s canvas framing, 1100s–1300s
+/// tables & resources, 2000s `GObj` object group records, 2200s–2400s typed
+/// geometry/text/descriptor payloads, 8000s–10000s document metadata & prefs).
+pub mod record_kind {
+    // 0x0384..0x0387 (900..903): Document & section shell
+    pub const DOC_HEADER: u32 = 0x0384;
+    pub const DOC_END: u32 = 0x0385;
+    pub const PAGE_SHELL_START: u32 = 0x0386;
+    pub const TOOL_SHELL_END: u32 = 0x0387;
+
+    // 0x03e8..0x03ef (1000..1007): Canvas & resource section framing
+    pub const PAGE_START: u32 = 0x03e8;
+    pub const PAGE_END: u32 = 0x03e9;
+    pub const TOOL_CANVAS_START: u32 = 0x03ea;
+    pub const TOOL_CANVAS_END: u32 = 0x03eb;
+    pub const RESOURCE_SECTION_END: u32 = 0x03ef;
+
+    // 0x044c..0x0514 (1100..1300): Titles, font/style tables, tool givens, resources
+    pub const SECTION_TITLE: u32 = 0x044c;
+    pub const FONT_FAMILY: u32 = 0x04b1;
+    pub const TEXT_STYLE: u32 = 0x04b3;
+    pub const TOOL_GIVENS: u32 = 0x04b4;
+    pub const PICTURE_RESOURCE: u32 = 0x0514;
+
+    // 0x07d0..0x07d8 (2000..2008): GObj object group records
+    pub const GOBJ_HEADER: u32 = 0x07d0;
+    pub const GOBJ_TOOL_PLACEHOLDER: u32 = 0x07d1;
+    pub const GOBJ_PARENTS: u32 = 0x07d2;
+    pub const GOBJ_CONSTRAINT: u32 = 0x07d3;
+    pub const GOBJ_LABEL: u32 = 0x07d5;
+    pub const GOBJ_END: u32 = 0x07d7;
+    pub const GOBJ_LABEL_STYLE: u32 = 0x07d8;
+
+    // 0x0898..0x08a8 (2200..2216): Spatial coordinates & boxes
+    pub const TEXT_RECT: u32 = 0x0898;
+    pub const POINT_COORDS: u32 = 0x0899;
+    pub const ACTION_BUTTON_ANCHOR: u32 = 0x08a2;
+    pub const NUMBER_BOX: u32 = 0x08a3;
+    pub const PICTURE_TRANSFORM: u32 = 0x08a8;
+
+    // 0x08fc..0x0967 (2300..2407): Typed object payloads & page counters
+    pub const RICH_TEXT: u32 = 0x08fc;
+    pub const PLOT_RANGE: u32 = 0x0902;
+    pub const AXIS_FORMAT: u32 = 0x0903;
+    pub const GRID_STYLE: u32 = 0x0904;
+    pub const GRAPH_UNIT: u32 = 0x0905;
+    pub const ACTION_PAYLOAD: u32 = 0x0906;
+    pub const CALCULATION_PAYLOAD: u32 = 0x0907;
+    pub const ITERATION_DISPLAY: u32 = 0x090a;
+    pub const PICTURE_SIZE: u32 = 0x090c;
+    pub const TABLE_LAYOUT: u32 = 0x090d;
+    pub const ANGLE_MARKER: u32 = 0x090e;
+    pub const SEGMENT_MARKER: u32 = 0x090f;
+    pub const PARAMETER_COUNTER: u32 = 0x0960;
+    pub const MEASUREMENT_COUNTER: u32 = 0x0967;
+
+    // 0x1f44..0x273c (8004..10044): Links, selection, preferences & custom transforms
+    pub const PICTURE_LINK: u32 = 0x1f44;
+    pub const LAST_MOVED_OBJECT: u32 = 0x2328;
+    pub const MARKED_COORD_SYSTEM: u32 = 0x232d;
+    pub const GOBJ_AUX_FLAG: u32 = 0x232e;
+    pub const TOOL_AUX_METADATA: u32 = 0x232f;
+    pub const CUSTOM_TRANSFORM: u32 = 0x2331;
+    pub const ANGLE_UNIT_PREF: u32 = 0x273a;
+    pub const DEFAULT_TEXT_STYLE: u32 = 0x273c;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FormatError {
     InvalidHeader,
@@ -180,12 +248,22 @@ pub fn records_from(b: &[u8], start: usize) -> Result<Vec<Record>, String> {
 }
 pub fn page_title_slots(b: &[u8], rs: &[Record]) -> Result<Vec<PageTitleSlot>, String> {
     let mut slots = Vec::new();
-    for (start, _) in rs.iter().enumerate().filter(|(_, r)| r.kind == 0x03e8) {
+    for (start, _) in rs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == record_kind::PAGE_START)
+    {
         let trailer = (start + 1..rs.len())
-            .find(|&index| matches!(rs[index].kind, 0x03e8 | 0x03e9))
-            .filter(|&index| rs[index].kind == 0x03e9)
+            .find(|&index| {
+                matches!(
+                    rs[index].kind,
+                    record_kind::PAGE_START | record_kind::PAGE_END
+                )
+            })
+            .filter(|&index| rs[index].kind == record_kind::PAGE_END)
             .ok_or(FormatError::MissingPageTrailer)?;
-        let title = (start + 1..trailer).find(|&index| rs[index].kind == 0x044c);
+        let title =
+            (start + 1..trailer).find(|&index| rs[index].kind == record_kind::SECTION_TITLE);
         let name = match title {
             Some(index) => {
                 let payload = b
@@ -239,7 +317,7 @@ mod tests {
 
     fn document() -> Vec<u8> {
         let mut bytes = b"GSP4".to_vec();
-        put_record(&mut bytes, 0x03e8, &[]);
+        put_record(&mut bytes, record_kind::PAGE_START, &[]);
         bytes
     }
 
@@ -249,12 +327,12 @@ mod tests {
         put_record(&mut bytes, 0xdead_beef, &[0x11, 0x22, 0x33]);
         // Imported alignment is opaque and need not be zero.
         bytes[23] = 0xa5;
-        put_record(&mut bytes, 0x07d7, &[]);
+        put_record(&mut bytes, record_kind::GOBJ_END, &[]);
         let parsed = records(&bytes).unwrap();
         assert_eq!(parsed.len(), 3);
         assert_eq!(
             (parsed[0].kind, parsed[0].start, parsed[0].data.clone()),
-            (0x03e8, 4, 12..12)
+            (record_kind::PAGE_START, 4, 12..12)
         );
         assert_eq!(
             (parsed[1].kind, parsed[1].start, parsed[1].data.clone()),
@@ -263,7 +341,7 @@ mod tests {
         assert_eq!(&bytes[parsed[1].data.clone()], &[0x11, 0x22, 0x33]);
         assert_eq!(
             (parsed[2].kind, parsed[2].start, parsed[2].data.clone()),
-            (0x07d7, 24, 32..32)
+            (record_kind::GOBJ_END, 24, 32..32)
         );
     }
 
@@ -307,7 +385,7 @@ mod tests {
         for length in [4, u32::MAX] {
             let mut bytes = document();
             bytes.extend(length.to_le_bytes());
-            bytes.extend(0x07d3u32.to_le_bytes());
+            bytes.extend(record_kind::GOBJ_CONSTRAINT.to_le_bytes());
             bytes.extend([1, 2]);
             assert_eq!(records(&bytes).unwrap_err(), "Truncated payload at 0xc");
         }
@@ -316,7 +394,7 @@ mod tests {
     #[test]
     fn missing_odd_alignment_is_distinct_from_truncated_payload() {
         let mut bytes = document();
-        put_record(&mut bytes, 0x07d3, &[1]);
+        put_record(&mut bytes, record_kind::GOBJ_CONSTRAINT, &[1]);
         bytes.pop();
         assert_eq!(records(&bytes).unwrap_err(), "Missing record padding");
         bytes.pop();
@@ -326,10 +404,10 @@ mod tests {
     #[test]
     fn page_titles_stop_at_nul_and_require_each_page_trailer() {
         let mut bytes = document();
-        put_record(&mut bytes, 0x044c, b"first\0opaque");
-        put_record(&mut bytes, 0x03e9, &[]);
-        put_record(&mut bytes, 0x03e8, &[]);
-        put_record(&mut bytes, 0x03e9, &[]);
+        put_record(&mut bytes, record_kind::SECTION_TITLE, b"first\0opaque");
+        put_record(&mut bytes, record_kind::PAGE_END, &[]);
+        put_record(&mut bytes, record_kind::PAGE_START, &[]);
+        put_record(&mut bytes, record_kind::PAGE_END, &[]);
         let rs = records(&bytes).unwrap();
         assert_eq!(
             page_title_slots(&bytes, &rs).unwrap(),
@@ -341,8 +419,8 @@ mod tests {
             "Missing page trailer"
         );
         let mut nested = document();
-        put_record(&mut nested, 0x03e8, &[]);
-        put_record(&mut nested, 0x03e9, &[]);
+        put_record(&mut nested, record_kind::PAGE_START, &[]);
+        put_record(&mut nested, record_kind::PAGE_END, &[]);
         assert_eq!(
             page_title_slots(&nested, &records(&nested).unwrap()).unwrap_err(),
             "Missing page trailer"

@@ -2,6 +2,7 @@ use super::Document;
 use crate::style_records::{
     LinePattern, LineWidth, PointStyle, RgbColor, SegmentLineStyle, VisualStyle,
 };
+use sketchpad_format::record_kind;
 
 impl Document {
     fn update_visual_style(
@@ -35,7 +36,7 @@ impl Document {
             let Some(record) = rs.iter().find(|record| record.data.start == offset) else {
                 return false;
             };
-            if record.kind != 0x07d0 || record.data.len() != 16 {
+            if record.kind != record_kind::GOBJ_HEADER || record.data.len() != 16 {
                 return false;
             }
             let mut header = self.original[record.data.clone()].to_vec();

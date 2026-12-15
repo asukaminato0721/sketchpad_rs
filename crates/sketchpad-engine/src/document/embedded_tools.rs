@@ -2,6 +2,7 @@ use super::records::{put_record, u32_at};
 use super::{
     Document, EmbeddedToolInput, EmbeddedToolInputKind, Kind, LineMode, Object, Record, records,
 };
+use sketchpad_format::record_kind;
 use std::ops::Range;
 
 /// An embedded tool has its own canvas and object-reference namespace.
@@ -106,11 +107,11 @@ pub(super) fn document_record_indices(records: &[Record]) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(index, record)| match record.kind {
-            0x03ea => {
+            record_kind::TOOL_CANVAS_START => {
                 depth += 1;
                 None
             }
-            0x03eb if depth > 0 => {
+            record_kind::TOOL_CANVAS_END if depth > 0 => {
                 depth -= 1;
                 None
             }
@@ -131,13 +132,13 @@ fn tool_ranges(records: &[Record]) -> Vec<Range<usize>> {
     let mut start = 0;
     for (index, record) in records.iter().enumerate() {
         match record.kind {
-            0x03ea => {
+            record_kind::TOOL_CANVAS_START => {
                 if depth == 0 {
                     start = index;
                 }
                 depth += 1;
             }
-            0x03eb if depth > 0 => {
+            record_kind::TOOL_CANVAS_END if depth > 0 => {
                 depth -= 1;
                 if depth == 0 {
                     ranges.push(start..index + 1);
@@ -169,7 +170,7 @@ impl Document {
             .ok_or("Unknown embedded tool")?;
         let headers: Vec<_> = entries[range]
             .iter()
-            .filter(|record| record.kind == 0x07d0)
+            .filter(|record| record.kind == record_kind::GOBJ_HEADER)
             .collect();
         ids.iter()
             .map(|&id| {
@@ -248,7 +249,7 @@ impl Document {
                 let section = &entries[range];
                 let name = section
                     .iter()
-                    .find(|record| record.kind == 0x044c)
+                    .find(|record| record.kind == record_kind::SECTION_TITLE)
                     .map(|record| {
                         let payload = &self.original[record.data.clone()];
                         let end = payload
@@ -259,7 +260,7 @@ impl Document {
                     });
                 let object_codes: Vec<u16> = section
                     .iter()
-                    .filter(|record| record.kind == 0x07d0)
+                    .filter(|record| record.kind == record_kind::GOBJ_HEADER)
                     .filter_map(|record| {
                         self.original
                             .get(record.data.clone())
@@ -267,7 +268,9 @@ impl Document {
                             .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()))
                     })
                     .collect();
-                let mut declarations = section.iter().filter(|r| r.kind == 0x04b4);
+                let mut declarations = section
+                    .iter()
+                    .filter(|r| r.kind == record_kind::TOOL_GIVENS);
                 let input_ids = declarations.next().and_then(|record| {
                     if declarations.next().is_some() {
                         return None;
@@ -292,7 +295,9 @@ impl Document {
                     name,
                     object_codes,
                     input_ids,
-                    complete: section.last().is_some_and(|record| record.kind == 0x03eb),
+                    complete: section
+                        .last()
+                        .is_some_and(|record| record.kind == record_kind::TOOL_CANVAS_END),
                 }
             })
             .collect())
@@ -319,15 +324,15 @@ impl Document {
         if section[0].data.len() != 36
             || u32_at(&self.original[section[0].data.clone()], 24) as usize
                 != summary.object_codes.len()
-            || !section
-                .last()
-                .is_some_and(|record| record.kind == 0x03eb && record.data.is_empty())
+            || !section.last().is_some_and(|record| {
+                record.kind == record_kind::TOOL_CANVAS_END && record.data.is_empty()
+            })
         {
             return Err("Invalid embedded tool canvas framing".into());
         }
         if section
             .iter()
-            .filter(|record| record.kind == 0x03ea)
+            .filter(|record| record.kind == record_kind::TOOL_CANVAS_START)
             .count()
             != 1
         {
@@ -341,12 +346,14 @@ impl Document {
         for record in &section[1..section.len() - 1] {
             let payload = &self.original[record.data.clone()];
             match record.kind {
-                0x044c | 0x04b4 | 0x232f => continue,
-                0x04b1 | 0x04b3 => {
+                record_kind::SECTION_TITLE
+                | record_kind::TOOL_GIVENS
+                | record_kind::TOOL_AUX_METADATA => continue,
+                record_kind::FONT_FAMILY | record_kind::TEXT_STYLE => {
                     put_record(&mut fonts, record.kind, payload);
                     continue;
                 }
-                0x07d0 => {
+                record_kind::GOBJ_HEADER => {
                     local_id += 1;
                     point_input = inputs.contains(&(local_id as u32))
                         && payload.len() == 28
@@ -354,16 +361,16 @@ impl Document {
                         && payload[6..10] == [1, 0, 4, 0];
                     saw_point = false;
                 }
-                0x0899 if point_input => {
+                record_kind::POINT_COORDS if point_input => {
                     if saw_point || payload.len() != 16 {
                         return Err("Invalid tool point placeholder".into());
                     }
-                    put_record(&mut body, 0x0899, &[0; 16]);
+                    put_record(&mut body, record_kind::POINT_COORDS, &[0; 16]);
                     saw_point = true;
                     continue;
                 }
-                0x07d7 if point_input && !saw_point => {
-                    put_record(&mut body, 0x0899, &[0; 16]);
+                record_kind::GOBJ_END if point_input && !saw_point => {
+                    put_record(&mut body, record_kind::POINT_COORDS, &[0; 16]);
                 }
                 _ => {}
             }
@@ -377,7 +384,7 @@ impl Document {
         // synthetic canvas so its local picture groups resolve the same IDs.
         let has_picture = section
             .iter()
-            .filter(|record| record.kind == 0x07d0)
+            .filter(|record| record.kind == record_kind::GOBJ_HEADER)
             .any(|record| {
                 self.original[record.data.clone()]
                     .get(6..10)
@@ -385,7 +392,7 @@ impl Document {
             });
         let picture_resources = if has_picture {
             document_records(&entries)
-                .filter(|record| record.kind == 0x0514)
+                .filter(|record| record.kind == record_kind::PICTURE_RESOURCE)
                 .map(|record| self.original[record.data.clone()].to_vec())
                 .collect::<Vec<_>>()
         } else {
@@ -398,24 +405,24 @@ impl Document {
         for record in baseline {
             let payload = &blank.original[record.data.clone()];
             match record.kind {
-                0x04b1 | 0x04b3 => {
+                record_kind::FONT_FAMILY | record_kind::TEXT_STYLE => {
                     if !inserted_fonts {
                         bytes.extend_from_slice(&fonts);
                         inserted_fonts = true;
                     }
                 }
-                0x03e8 => {
+                record_kind::PAGE_START => {
                     let mut preamble = payload.to_vec();
                     preamble[24..28].copy_from_slice(&(local_id as u32).to_le_bytes());
                     put_record(&mut bytes, record.kind, &preamble);
                 }
-                0x03e9 => {
+                record_kind::PAGE_END => {
                     bytes.extend_from_slice(&body);
                     put_record(&mut bytes, record.kind, payload);
                 }
-                0x03ef => {
+                record_kind::RESOURCE_SECTION_END => {
                     for resource in &picture_resources {
-                        put_record(&mut bytes, 0x0514, resource);
+                        put_record(&mut bytes, record_kind::PICTURE_RESOURCE, resource);
                     }
                     put_record(&mut bytes, record.kind, payload);
                 }

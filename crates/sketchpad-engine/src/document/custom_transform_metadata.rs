@@ -1,6 +1,7 @@
+use super::Document;
 use super::embedded_tools::document_records;
 use super::records::{put_record, records, u32_at};
-use super::Document;
+use sketchpad_format::record_kind;
 
 /// A custom-transform definition stored by Native at document level.
 ///
@@ -202,11 +203,11 @@ impl Document {
 
         let rs = records(&bytes)?;
         let existing: Vec<CustomTransformDefinition> = document_records(&rs)
-            .filter(|r| r.kind == 0x2331)
+            .filter(|r| r.kind == record_kind::CUSTOM_TRANSFORM)
             .filter_map(|r| CustomTransformDefinition::parse(&bytes[r.data.clone()]))
             .collect();
         let existing_count = document_records(&rs)
-            .filter(|r| r.kind == 0x2331)
+            .filter(|r| r.kind == record_kind::CUSTOM_TRANSFORM)
             .count();
         if existing.len() == existing_count && existing == expected {
             return Ok(bytes);
@@ -219,18 +220,22 @@ impl Document {
         for (index, record) in rs.iter().enumerate() {
             let end = rs.get(index + 1).map_or(bytes.len(), |r| r.start);
             let is_top_level = depth == 0;
-            if record.kind == 0x03ea {
+            if record.kind == record_kind::TOOL_CANVAS_START {
                 depth += 1;
-            } else if record.kind == 0x03eb && depth > 0 {
+            } else if record.kind == record_kind::TOOL_CANVAS_END && depth > 0 {
                 depth -= 1;
             }
-            if is_top_level && record.kind == 0x03e9 && !inserted {
+            if is_top_level && record.kind == record_kind::PAGE_END && !inserted {
                 for def in &expected {
-                    put_record(&mut out, 0x2331, &def.encode_payload());
+                    put_record(
+                        &mut out,
+                        record_kind::CUSTOM_TRANSFORM,
+                        &def.encode_payload(),
+                    );
                 }
                 inserted = true;
             }
-            if !(is_top_level && record.kind == 0x2331) {
+            if !(is_top_level && record.kind == record_kind::CUSTOM_TRANSFORM) {
                 out.extend_from_slice(&bytes[record.start..end]);
             }
         }
@@ -269,7 +274,10 @@ mod tests {
         assert!(!reopened.partial_view);
         assert_eq!(reopened.custom_transform_definitions().len(), 2);
         assert_eq!(reopened.custom_transform_definitions()[0].name(), "Quarter");
-        assert_eq!(reopened.custom_transform_definitions()[1].name(), "Half Step");
+        assert_eq!(
+            reopened.custom_transform_definitions()[1].name(),
+            "Half Step"
+        );
 
         reopened.remove_custom_transform(0).unwrap();
         assert_eq!(reopened.custom_transform_definitions().len(), 1);
@@ -277,6 +285,9 @@ mod tests {
         assert_eq!(reopened.custom_transform_definitions().len(), 2);
         reopened.redo();
         assert_eq!(reopened.custom_transform_definitions().len(), 1);
-        assert_eq!(reopened.custom_transform_definitions()[0].name(), "Half Step");
+        assert_eq!(
+            reopened.custom_transform_definitions()[0].name(),
+            "Half Step"
+        );
     }
 }

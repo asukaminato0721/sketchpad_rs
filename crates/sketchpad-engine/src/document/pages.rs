@@ -2,6 +2,7 @@ use super::records::records;
 use super::{Document, Kind};
 use crate::action_records::BROKEN_PAGE_LINK_TARGET;
 use crate::graph::GridForm;
+use sketchpad_format::record_kind;
 
 impl Document {
     pub fn add_blank_page(&mut self) -> Result<usize, String> {
@@ -43,17 +44,25 @@ impl Document {
         let bytes = self.encode()?;
         let parsed = Self::from_bytes(&bytes, None)?;
         let rs = records(&bytes)?;
-        if rs.iter().any(|record| record.kind == 0x0514) {
+        if rs
+            .iter()
+            .any(|record| record.kind == record_kind::PICTURE_RESOURCE)
+        {
             return Err("Cannot copy a page from a document with pictures".into());
         }
         let metadata: Vec<_> = rs
             .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
+            .filter(|record| {
+                record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+            })
             .collect();
-        let preambles: Vec<_> = rs.iter().filter(|record| record.kind == 0x03e8).collect();
+        let preambles: Vec<_> = rs
+            .iter()
+            .filter(|record| record.kind == record_kind::PAGE_START)
+            .collect();
         let end = rs
             .last()
-            .filter(|record| record.kind == 0x0385)
+            .filter(|record| record.kind == record_kind::DOC_END)
             .ok_or("Missing document end record")?;
         if metadata.len() != self.page_count
             || preambles.len() != self.page_count
@@ -67,10 +76,12 @@ impl Document {
         let last_trailer = rs
             .iter()
             .rev()
-            .find(|record| record.kind == 0x03e9)
+            .find(|record| record.kind == record_kind::PAGE_END)
             .ok_or("Missing final page trailer")?;
         if rs.iter().any(|record| {
-            record.kind == 0x044c && record.start > last_trailer.start && record.start < end.start
+            record.kind == record_kind::SECTION_TITLE
+                && record.start > last_trailer.start
+                && record.start < end.start
         }) {
             return Err("Custom tool records refer to document pages".into());
         }
@@ -85,7 +96,7 @@ impl Document {
         let new_count = new_page + 1;
         let header = rs
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .ok_or("Missing document page header")?;
         expanded[header.data.start + 2..header.data.start + 4]
             .copy_from_slice(&(new_count as u16).to_le_bytes());
@@ -146,17 +157,25 @@ impl Document {
         let mut bytes = self.encode()?;
         let parsed = Self::from_bytes(&bytes, None)?;
         let rs = records(&bytes)?;
-        if rs.iter().any(|record| record.kind == 0x0514) {
+        if rs
+            .iter()
+            .any(|record| record.kind == record_kind::PICTURE_RESOURCE)
+        {
             return Err("Cannot remove a page from a document with pictures".into());
         }
         let metadata: Vec<_> = rs
             .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
+            .filter(|record| {
+                record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+            })
             .collect();
-        let preambles: Vec<_> = rs.iter().filter(|record| record.kind == 0x03e8).collect();
+        let preambles: Vec<_> = rs
+            .iter()
+            .filter(|record| record.kind == record_kind::PAGE_START)
+            .collect();
         let end = rs
             .last()
-            .filter(|record| record.kind == 0x0385)
+            .filter(|record| record.kind == record_kind::DOC_END)
             .ok_or("Missing document end record")?;
         if metadata.len() != self.page_count
             || preambles.len() != self.page_count
@@ -170,10 +189,12 @@ impl Document {
         let last_trailer = rs
             .iter()
             .rev()
-            .find(|record| record.kind == 0x03e9)
+            .find(|record| record.kind == record_kind::PAGE_END)
             .ok_or("Missing final page trailer")?;
         if rs.iter().any(|record| {
-            record.kind == 0x044c && record.start > last_trailer.start && record.start < end.start
+            record.kind == record_kind::SECTION_TITLE
+                && record.start > last_trailer.start
+                && record.start < end.start
         }) {
             return Err("Custom tool records refer to document pages".into());
         }
@@ -189,12 +210,16 @@ impl Document {
                 let header = object.header_offset.ok_or("Missing Page Link header")?;
                 let group = rs
                     .iter()
-                    .position(|record| record.kind == 0x07d0 && record.data.start == header)
+                    .position(|record| {
+                        record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                    })
                     .ok_or("Missing Page Link group")?;
                 let action = rs[group + 1..]
                     .iter()
-                    .take_while(|record| record.kind != 0x07d7)
-                    .find(|record| record.kind == 0x0906 && record.data.len() == 24)
+                    .take_while(|record| record.kind != record_kind::GOBJ_END)
+                    .find(|record| {
+                        record.kind == record_kind::ACTION_PAYLOAD && record.data.len() == 24
+                    })
                     .ok_or("Missing Page Link action")?;
                 if u16::from_le_bytes(
                     bytes[action.data.start + 14..action.data.start + 16]
@@ -233,7 +258,7 @@ impl Document {
         let contracted_records = records(&contracted)?;
         let header = contracted_records
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .ok_or("Missing document page header")?;
         contracted[header.data.start + 2..header.data.start + 4]
             .copy_from_slice(&(new_count as u16).to_le_bytes());
@@ -242,10 +267,9 @@ impl Document {
         contracted[header.data.start + 24..header.data.start + 28]
             .copy_from_slice(&((new_count + 1) as u32).to_le_bytes());
         let page_marker = (new_count * 2 - 1) as u16;
-        for record in contracted_records
-            .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
-        {
+        for record in contracted_records.iter().filter(|record| {
+            record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+        }) {
             contracted[record.data.start + 6..record.data.start + 8]
                 .copy_from_slice(&page_marker.to_le_bytes());
             contracted[record.data.start + 8..record.data.start + 10]
@@ -295,17 +319,25 @@ impl Document {
         let mut bytes = self.encode()?;
         let parsed = Self::from_bytes(&bytes, None)?;
         let rs = records(&bytes)?;
-        if rs.iter().any(|record| record.kind == 0x0514) {
+        if rs
+            .iter()
+            .any(|record| record.kind == record_kind::PICTURE_RESOURCE)
+        {
             return Err("Cannot reorder pages in a document with pictures".into());
         }
         let metadata: Vec<_> = rs
             .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
+            .filter(|record| {
+                record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+            })
             .collect();
-        let preambles: Vec<_> = rs.iter().filter(|record| record.kind == 0x03e8).collect();
+        let preambles: Vec<_> = rs
+            .iter()
+            .filter(|record| record.kind == record_kind::PAGE_START)
+            .collect();
         let end = rs
             .last()
-            .filter(|record| record.kind == 0x0385)
+            .filter(|record| record.kind == record_kind::DOC_END)
             .ok_or("Missing document end record")?;
         if metadata.len() != self.page_count
             || preambles.len() != self.page_count
@@ -319,10 +351,12 @@ impl Document {
         let last_trailer = rs
             .iter()
             .rev()
-            .find(|record| record.kind == 0x03e9)
+            .find(|record| record.kind == record_kind::PAGE_END)
             .ok_or("Missing final page trailer")?;
         if rs.iter().any(|record| {
-            record.kind == 0x044c && record.start > last_trailer.start && record.start < end.start
+            record.kind == record_kind::SECTION_TITLE
+                && record.start > last_trailer.start
+                && record.start < end.start
         }) {
             return Err("Custom tool records refer to document pages".into());
         }
@@ -341,12 +375,16 @@ impl Document {
                 let header = object.header_offset.ok_or("Missing Page Link header")?;
                 let group = rs
                     .iter()
-                    .position(|record| record.kind == 0x07d0 && record.data.start == header)
+                    .position(|record| {
+                        record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                    })
                     .ok_or("Missing Page Link group")?;
                 let action = rs[group + 1..]
                     .iter()
-                    .take_while(|record| record.kind != 0x07d7)
-                    .find(|record| record.kind == 0x0906 && record.data.len() == 24)
+                    .take_while(|record| record.kind != record_kind::GOBJ_END)
+                    .find(|record| {
+                        record.kind == record_kind::ACTION_PAYLOAD && record.data.len() == 24
+                    })
                     .ok_or("Missing Page Link action")?;
                 if u16::from_le_bytes(
                     bytes[action.data.start + 14..action.data.start + 16]
@@ -373,7 +411,7 @@ impl Document {
         let reordered_records = records(&reordered)?;
         let header = reordered_records
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .ok_or("Missing document page header")?;
         reordered[header.data.start + 16..header.data.start + 18]
             .copy_from_slice(&(new_page[self.active_page] as u16).to_le_bytes());

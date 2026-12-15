@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn trace_flags_follow_undo_and_round_trip_for_supported_shapes() {
@@ -259,7 +260,7 @@ fn new_coordinate_measurements_serialize_with_valid_marker_and_references() {
     let marker = records(&bytes)
         .unwrap()
         .into_iter()
-        .find(|r| r.kind == 0x2328)
+        .find(|r| r.kind == record_kind::LAST_MOVED_OBJECT)
         .unwrap();
     assert_eq!(u32_at(&bytes, marker.data.start), 15);
     let reopened = Document::from_bytes(&bytes, None).unwrap();

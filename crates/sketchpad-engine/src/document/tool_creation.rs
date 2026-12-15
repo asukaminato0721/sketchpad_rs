@@ -1,6 +1,7 @@
 use super::records::{header, put_record, records};
 use super::{Document, EmbeddedToolInputKind, Kind};
 use crate::table_records::ParameterCalculationGroup;
+use sketchpad_format::record_kind;
 use std::collections::BTreeSet;
 
 struct NumericToolGraph {
@@ -133,30 +134,32 @@ impl Document {
         // Native's tool compatibility block is separate from page view metadata.
         put_record(
             &mut section,
-            0x0386,
+            record_kind::PAGE_SHELL_START,
             include_bytes!("../../../../assets/native_tool_compatibility.bin"),
         );
         let mut preamble = [0u8; 36];
         preamble[16..20].copy_from_slice(&[1, 0, 1, 0]);
         let count = u32::try_from(object_count).map_err(|_| "Too many tool objects")?;
         preamble[24..28].copy_from_slice(&count.to_le_bytes());
-        put_record(&mut section, 0x03ea, &preamble);
+        put_record(&mut section, record_kind::TOOL_CANVAS_START, &preamble);
         let mut title = name.as_bytes().to_vec();
         title.push(0);
         // Native tool names include their even-byte padding in the payload.
         if !title.len().is_multiple_of(2) {
             title.push(0);
         }
-        put_record(&mut section, 0x044c, &title);
+        put_record(&mut section, record_kind::SECTION_TITLE, &title);
         if numeric_boundary.is_some() {
             section.extend_from_slice(include_bytes!(
                 "../../../../assets/native_numeric_tool_fonts.bin"
             ));
         } else {
-            for record in prototype_records
-                .iter()
-                .filter(|record| matches!(record.kind, 0x04b1 | 0x04b3))
-            {
+            for record in prototype_records.iter().filter(|record| {
+                matches!(
+                    record.kind,
+                    record_kind::FONT_FAMILY | record_kind::TEXT_STYLE
+                )
+            }) {
                 put_record(
                     &mut section,
                     record.kind,
@@ -176,14 +179,14 @@ impl Document {
             let mut local_id = 0;
             let mut in_group = false;
             for record in &prototype_records {
-                if record.kind == 0x07d0 {
+                if record.kind == record_kind::GOBJ_HEADER {
                     local_id += 1;
                     in_group = true;
                 }
                 if !in_group {
                     continue;
                 }
-                if record.kind == 0x07d3
+                if record.kind == record_kind::GOBJ_CONSTRAINT
                     && matches!(
                         prototype.objects[local_id - 1].kind,
                         Kind::PointOnSegment(_, _)
@@ -198,11 +201,16 @@ impl Document {
                     // host is constructed from the tool's point givens.
                     continue;
                 }
-                if inputs.contains(&local_id) && matches!(record.kind, 0x07d1 | 0x0899) {
+                if inputs.contains(&local_id)
+                    && matches!(
+                        record.kind,
+                        record_kind::GOBJ_TOOL_PLACEHOLDER | record_kind::POINT_COORDS
+                    )
+                {
                     // Given point coordinates are supplied at invocation, rather
                     // than captured as an absolute position in the definition.
-                    put_record(&mut section, 0x0899, &[0; 16]);
-                } else if record.kind == 0x07d0
+                    put_record(&mut section, record_kind::POINT_COORDS, &[0; 16]);
+                } else if record.kind == record_kind::GOBJ_HEADER
                     && !inputs.contains(&local_id)
                     && !selected_local.contains(&local_id)
                 {
@@ -220,7 +228,7 @@ impl Document {
                         &prototype_bytes[record.data.clone()],
                     );
                 }
-                if record.kind == 0x07d7 {
+                if record.kind == record_kind::GOBJ_END {
                     in_group = false;
                 }
             }
@@ -229,19 +237,19 @@ impl Document {
         for id in (1..=input_count).rev() {
             declaration.extend_from_slice(&(id as u32).to_le_bytes());
         }
-        put_record(&mut section, 0x04b4, &declaration);
-        put_record(&mut section, 0x03eb, &[]);
-        put_record(&mut section, 0x0387, &[]);
+        put_record(&mut section, record_kind::TOOL_GIVENS, &declaration);
+        put_record(&mut section, record_kind::TOOL_CANVAS_END, &[]);
+        put_record(&mut section, record_kind::TOOL_SHELL_END, &[]);
 
         let base = self.encode()?;
         let entries = records(&base)?;
         let header = entries
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .ok_or("Missing native document header")?;
         let end = entries
             .last()
-            .filter(|record| record.kind == 0x0385)
+            .filter(|record| record.kind == record_kind::DOC_END)
             .ok_or("Missing native document terminator")?;
         let tool_count = self.embedded_tools()?.len();
         let new_count = u32::try_from(tool_count + 1).map_err(|_| "Too many tools")?;
@@ -469,9 +477,9 @@ fn path_template_groups(
     placeholder[11] = 1;
     placeholder[12..16].fill(0);
     placeholder[18..20].copy_from_slice(&stamp.to_le_bytes());
-    put_record(&mut groups, 0x07d0, &placeholder);
-    put_record(&mut groups, 0x0899, &[0; 16]);
-    put_record(&mut groups, 0x07d7, &[]);
+    put_record(&mut groups, record_kind::GOBJ_HEADER, &placeholder);
+    put_record(&mut groups, record_kind::POINT_COORDS, &[0; 16]);
+    put_record(&mut groups, record_kind::GOBJ_END, &[]);
     let entries = records(bytes)?;
     for &output in outputs {
         let object = &prototype.objects[output - 1];
@@ -489,17 +497,17 @@ fn path_template_groups(
         let start = entries
             .iter()
             .enumerate()
-            .filter(|(_, record)| record.kind == 0x07d0)
+            .filter(|(_, record)| record.kind == record_kind::GOBJ_HEADER)
             .nth(output - 1)
             .map(|(index, _)| index)
             .ok_or("Missing path output group")?;
         let end = (start + 1..entries.len())
-            .find(|&index| entries[index].kind == 0x07d7)
+            .find(|&index| entries[index].kind == record_kind::GOBJ_END)
             .ok_or("Missing path output terminator")?;
         for record in &entries[start..=end] {
             match record.kind {
-                0x07d3 => {} // Native chooses output placement when invoked.
-                0x07d2 => {
+                record_kind::GOBJ_CONSTRAINT => {} // Native chooses output placement when invoked.
+                record_kind::GOBJ_PARENTS => {
                     let payload = &bytes[record.data.clone()];
                     if payload.len() != 8
                         || payload[..4] != 1u32.to_le_bytes()
@@ -509,9 +517,12 @@ fn path_template_groups(
                     }
                     let mut references = 1u32.to_le_bytes().to_vec();
                     references.extend_from_slice(&1u32.to_le_bytes());
-                    put_record(&mut groups, 0x07d2, &references);
+                    put_record(&mut groups, record_kind::GOBJ_PARENTS, &references);
                 }
-                0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => {
+                record_kind::GOBJ_HEADER
+                | record_kind::GOBJ_LABEL
+                | record_kind::GOBJ_LABEL_STYLE
+                | record_kind::GOBJ_END => {
                     put_record(&mut groups, record.kind, &bytes[record.data.clone()])
                 }
                 _ => return Err("Path output contains an unsupported auxiliary record".into()),
@@ -543,7 +554,7 @@ fn numeric_template_groups(
             _ => return Err("Unsupported numeric tool given".into()),
         };
         for record in records(&template)? {
-            if record.kind == 0x07d5 {
+            if record.kind == record_kind::GOBJ_LABEL {
                 let mut label =
                     crate::text_records::LabelAux::parse(&template[record.data.clone()])?;
                 label.set_name(&name)?;
@@ -572,7 +583,7 @@ fn numeric_template_groups(
         framed.extend_from_slice(remapped.as_bytes());
         for record in records(&framed)? {
             let mut payload = framed[record.data].to_vec();
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 if payload.len() != 28
                     || payload[0..2] != 48u16.to_le_bytes()
                     || payload[6..8] != 11u16.to_le_bytes()
@@ -585,7 +596,7 @@ fn numeric_template_groups(
                     payload[2] = 2;
                 }
             }
-            if record.kind == 0x07d8 {
+            if record.kind == record_kind::GOBJ_LABEL_STYLE {
                 if payload.len() != 2 {
                     return Err("Unsupported numeric template caption font".into());
                 }

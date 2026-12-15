@@ -1,6 +1,7 @@
 //! Bounded inspection and rewriting of the original application's free-text
 //! font records. The writer accepts only the verified one-object Hello fixture.
 
+use sketchpad_format::record_kind;
 const HELLO: &[u8] =
     include_bytes!("../../../assets/native_templates/text_object_generated_Hello.gsp");
 const BOLD_OFF: &[u8] = include_bytes!("../../../assets/native_templates/text_style_bold_off.gsp");
@@ -36,11 +37,11 @@ use sketchpad_format::{Record, records};
 fn drawing_records(records: &[Record]) -> impl Iterator<Item = &Record> {
     let mut depth = 0usize;
     records.iter().filter(move |record| match record.kind {
-        0x03ea => {
+        record_kind::TOOL_CANVAS_START => {
             depth += 1;
             false
         }
-        0x03eb if depth > 0 => {
+        record_kind::TOOL_CANVAS_END if depth > 0 => {
             depth -= 1;
             false
         }
@@ -69,7 +70,7 @@ pub fn decode_font_state(bytes: &[u8]) -> Result<FontState, String> {
 pub fn decode_font_state_at(bytes: &[u8], index: usize) -> Result<FontState, String> {
     let rs = records(bytes)?;
     let record = drawing_records(&rs)
-        .filter(|record| record.kind == 0x04b3)
+        .filter(|record| record.kind == record_kind::TEXT_STYLE)
         .nth(index)
         .ok_or("Missing indexed font style")?;
     let len =
@@ -80,7 +81,7 @@ pub fn decode_font_state_at(bytes: &[u8], index: usize) -> Result<FontState, Str
     }
     let family_index = u16::from_le_bytes(style[..2].try_into().unwrap()) as usize;
     let family_record = drawing_records(&rs)
-        .filter(|record| record.kind == 0x04b1)
+        .filter(|record| record.kind == record_kind::FONT_FAMILY)
         .nth(family_index)
         .ok_or("Missing indexed font family")?;
     let family_len = u32::from_le_bytes(
@@ -136,7 +137,7 @@ pub fn encode_style_payload(template: &[u8], style: &FontState) -> Result<[u8; 2
 pub fn font_families(bytes: &[u8]) -> Result<Vec<String>, String> {
     let rs = records(bytes)?;
     drawing_records(&rs)
-        .filter(|record| record.kind == 0x04b1)
+        .filter(|record| record.kind == record_kind::FONT_FAMILY)
         .map(|record| {
             let len = u32::from_le_bytes(bytes[record.start..record.start + 4].try_into().unwrap())
                 as usize;
@@ -195,7 +196,13 @@ pub fn style_verified_hello(source: &[u8], variant: VerifiedHelloStyle) -> Resul
     let source_records = records(source)?;
     let target = fixture(variant);
     let target_records = records(target)?;
-    let selected = [0x04b1, 0x04b3, 0x273c, 0x08fc, 0x0898];
+    let selected = [
+        record_kind::FONT_FAMILY,
+        record_kind::TEXT_STYLE,
+        record_kind::DEFAULT_TEXT_STYLE,
+        record_kind::RICH_TEXT,
+        record_kind::TEXT_RECT,
+    ];
     let mut output = b"GSP4".to_vec();
     for record in &source_records {
         let ordinal = source_records
@@ -220,8 +227,16 @@ pub fn style_verified_hello(source: &[u8], variant: VerifiedHelloStyle) -> Resul
         output.extend_from_slice(&backing[replacement.start..replacement.end]);
     }
     let rebuilt = records(&output)?;
-    if rebuilt.iter().filter(|r| r.kind == 0x07d0).count() != 1
-        || rebuilt.iter().filter(|r| r.kind == 0x08fc).count() != 1
+    if rebuilt
+        .iter()
+        .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+        .count()
+        != 1
+        || rebuilt
+            .iter()
+            .filter(|r| r.kind == record_kind::RICH_TEXT)
+            .count()
+            != 1
     {
         return Err("Unexpected text object count".into());
     }
@@ -254,7 +269,12 @@ mod tests {
     fn bounded_writer_preserves_other_records() {
         let output = style_verified_hello(HELLO, VerifiedHelloStyle::NotoSansCjkJp).unwrap();
         let rs = records(&output).unwrap();
-        assert_eq!(rs.iter().filter(|r| r.kind == 0x07d0).count(), 1);
+        assert_eq!(
+            rs.iter()
+                .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+                .count(),
+            1
+        );
         assert_eq!(
             decode_font_state(&output).unwrap().family,
             "@Noto Sans CJK JP"
@@ -275,8 +295,8 @@ mod tests {
         let before = records(original).unwrap();
         let after = records(styled).unwrap();
         assert_eq!(
-            one(&before, original, 0x07d5).unwrap(),
-            one(&after, styled, 0x07d5).unwrap()
+            one(&before, original, record_kind::GOBJ_LABEL).unwrap(),
+            one(&after, styled, record_kind::GOBJ_LABEL).unwrap()
         );
     }
 
@@ -291,9 +311,9 @@ mod tests {
                 bytes.push(0);
             }
         };
-        append(0x03ea, &[]);
+        append(record_kind::TOOL_CANVAS_START, &[]);
         let family = encode_font_family_payload("Only in tool").unwrap();
-        append(0x04b1, &family);
+        append(record_kind::FONT_FAMILY, &family);
         let local_style = FontState {
             family: "Only in tool".into(),
             size_code: 18,
@@ -302,8 +322,8 @@ mod tests {
             underline: false,
         };
         let payload = encode_style_payload(&[0; 20], &local_style).unwrap();
-        append(0x04b3, &payload);
-        append(0x03eb, &[]);
+        append(record_kind::TEXT_STYLE, &payload);
+        append(record_kind::TOOL_CANVAS_END, &[]);
         bytes.extend_from_slice(&HELLO[4..]);
         assert_eq!(
             font_families(&bytes).unwrap(),

@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn measurement_captions_and_calculation_sources_keep_native_names() {
@@ -488,7 +489,7 @@ fn circle_area_matches_original_and_updates_after_resize() {
     let transformed_header = records(&bytes)
         .unwrap()
         .into_iter()
-        .filter(|record| record.kind == 0x07d0 && record.data.len() == 28)
+        .filter(|record| record.kind == record_kind::GOBJ_HEADER && record.data.len() == 28)
         .map(|record| &bytes[record.data])
         .find(|header| header[..2] == 19u16.to_le_bytes())
         .unwrap();
@@ -592,7 +593,7 @@ fn multiple_measurements_use_original_label_spacing() {
     let ys: Vec<u16> = records(&bytes)
         .unwrap()
         .iter()
-        .filter(|record| record.kind == 0x0903)
+        .filter(|record| record.kind == record_kind::AXIS_FORMAT)
         .map(|record| {
             u16::from_le_bytes([bytes[record.data.start + 14], bytes[record.data.start + 15]])
         })

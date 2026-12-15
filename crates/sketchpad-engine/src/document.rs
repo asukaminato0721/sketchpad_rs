@@ -1,6 +1,7 @@
 //! Document model and editing API. Implementations are grouped by responsibility
 //! in the private `document/` modules.
 
+use sketchpad_format::record_kind;
 mod actions;
 mod boundary_intersection;
 mod button_encoding;
@@ -917,11 +918,22 @@ impl Document {
     pub fn new() -> Self {
         let template = include_bytes!("../../../assets/point_template.gsp");
         let rs = records(template).unwrap();
-        let first = rs.iter().find(|r| r.kind == 0x7d0).unwrap().start;
-        let trailer = rs.iter().find(|r| r.kind == 0x3e9).unwrap().start;
+        let first = rs
+            .iter()
+            .find(|r| r.kind == record_kind::GOBJ_HEADER)
+            .unwrap()
+            .start;
+        let trailer = rs
+            .iter()
+            .find(|r| r.kind == record_kind::PAGE_END)
+            .unwrap()
+            .start;
         let mut blank = template[..first].to_vec();
         blank.extend_from_slice(&template[trailer..]);
-        let preamble = rs.iter().find(|r| r.kind == 0x3e8).unwrap();
+        let preamble = rs
+            .iter()
+            .find(|r| r.kind == record_kind::PAGE_START)
+            .unwrap();
         blank[preamble.data.start + 24..preamble.data.start + 28]
             .copy_from_slice(&0_u32.to_le_bytes());
         Self::from_bytes(&blank, None).unwrap()

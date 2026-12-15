@@ -3,6 +3,7 @@ use super::records::{f64_at, put_record, u32_at};
 use super::transform_model::NumericExpr;
 use super::{Document, Kind, Object, Point};
 use crate::table_records::NumericUnit;
+use sketchpad_format::record_kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordinatePointFlavor {
@@ -174,17 +175,17 @@ pub(super) fn encode_group(
         crate::style_records::set_visual_style(&mut h, style)?;
     }
     let mut g = Vec::new();
-    put_record(&mut g, 0x07d0, &h);
+    put_record(&mut g, record_kind::GOBJ_HEADER, &h);
     let mut r = (refs.len() as u32).to_le_bytes().to_vec();
     for id in refs {
         r.extend_from_slice(&id.to_le_bytes());
     }
-    put_record(&mut g, 0x07d2, &r);
-    put_record(&mut g, 0x07d3, &d.native_payload());
+    put_record(&mut g, record_kind::GOBJ_PARENTS, &r);
+    put_record(&mut g, record_kind::GOBJ_CONSTRAINT, &d.native_payload());
     if let Some(label) = &o.label {
         g.extend(crate::text_records::encode_point_label_records(label));
     }
-    put_record(&mut g, 0x07d7, &[]);
+    put_record(&mut g, record_kind::GOBJ_END, &[]);
     Ok(g)
 }
 impl Document {

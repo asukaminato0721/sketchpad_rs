@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn reflected_polygon_imports_and_tracks_mirror() {
@@ -62,7 +63,7 @@ fn reflected_polygon_imports_and_tracks_mirror() {
     let marker = records(&encoded)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x2328)
+        .find(|record| record.kind == record_kind::LAST_MOVED_OBJECT)
         .unwrap();
     assert_eq!(u32_at(&encoded, marker.data.start), image as u32);
     assert!(created.move_point(mirror_b, Point { x: 170., y: 230. }));
@@ -70,7 +71,7 @@ fn reflected_polygon_imports_and_tracks_mirror() {
     let marker = records(&moved)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x2328)
+        .find(|record| record.kind == record_kind::LAST_MOVED_OBJECT)
         .unwrap();
     assert_eq!(u32_at(&moved, marker.data.start), mirror_b as u32);
     let reopened = Document::from_bytes(&moved, None).unwrap();

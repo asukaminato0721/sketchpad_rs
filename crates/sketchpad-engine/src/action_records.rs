@@ -3,14 +3,15 @@
 //! This module handles one object group. The document writer must still update
 //! the page's object count and place the encoded group before its trailer.
 
-pub const OBJECT_HEADER: u32 = 0x07d0;
-pub const OBJECT_REFS: u32 = 0x07d2;
-pub const ANIMATION_SETTINGS: u32 = 0x07d3;
-pub const ACTION_PAYLOAD: u32 = 0x0906;
-pub const BUTTON_LABEL: u32 = 0x07d5;
-pub const BUTTON_AUX: u32 = 0x07d8;
-pub const BUTTON_METADATA: u32 = 0x232e;
-pub const OBJECT_END: u32 = 0x07d7;
+use sketchpad_format::record_kind;
+pub const OBJECT_HEADER: u32 = record_kind::GOBJ_HEADER;
+pub const OBJECT_REFS: u32 = record_kind::GOBJ_PARENTS;
+pub const ANIMATION_SETTINGS: u32 = record_kind::GOBJ_CONSTRAINT;
+pub const ACTION_PAYLOAD: u32 = record_kind::ACTION_PAYLOAD;
+pub const BUTTON_LABEL: u32 = record_kind::GOBJ_LABEL;
+pub const BUTTON_AUX: u32 = record_kind::GOBJ_LABEL_STYLE;
+pub const BUTTON_METADATA: u32 = record_kind::GOBJ_AUX_FLAG;
+pub const OBJECT_END: u32 = record_kind::GOBJ_END;
 pub const BROKEN_PAGE_LINK_TARGET: usize = 0xbd66;
 
 const MAX_POINT_ANIMATION_SPEED: f32 = 10_000.;
@@ -465,7 +466,7 @@ impl LinkPageButtonGroup {
                 ACTION_PAYLOAD,
                 BUTTON_LABEL,
                 BUTTON_AUX,
-                0x08a2,
+                record_kind::ACTION_BUTTON_ANCHOR,
                 OBJECT_END,
             ]
             && kinds
@@ -474,7 +475,7 @@ impl LinkPageButtonGroup {
                     ACTION_PAYLOAD,
                     BUTTON_LABEL,
                     BUTTON_AUX,
-                    0x08a2,
+                    record_kind::ACTION_BUTTON_ANCHOR,
                     BUTTON_METADATA,
                     OBJECT_END,
                 ]
@@ -608,7 +609,7 @@ impl LinkUrlButtonGroup {
                 ACTION_PAYLOAD,
                 BUTTON_LABEL,
                 BUTTON_AUX,
-                0x08a2,
+                record_kind::ACTION_BUTTON_ANCHOR,
                 OBJECT_END,
             ],
         )?;

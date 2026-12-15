@@ -2,6 +2,7 @@
 //! Cartesian and polar points from frame-only and parameter sketches are cross-opened.
 
 use crate::table_records::{ParameterGroup, TableGroup};
+use sketchpad_format::record_kind;
 use std::ops::Range;
 
 const CARTESIAN: &[u8] =
@@ -85,11 +86,11 @@ fn last_group(bytes: &[u8]) -> Result<Range<usize>, String> {
     let rs = records(bytes, 4)?;
     let last = rs
         .iter()
-        .rposition(|r| r.kind == 0x07d7)
+        .rposition(|r| r.kind == record_kind::GOBJ_END)
         .ok_or("Missing object group".to_string())?;
     let first = rs[..last]
         .iter()
-        .rposition(|r| r.kind == 0x07d0)
+        .rposition(|r| r.kind == record_kind::GOBJ_HEADER)
         .ok_or("Missing group header".to_string())?;
     Ok(rs[first].start..rs[last].end)
 }
@@ -97,13 +98,13 @@ fn last_group(bytes: &[u8]) -> Result<Range<usize>, String> {
 fn object_group(rs: &[Record], ordinal: usize) -> Result<Range<usize>, String> {
     let start = rs
         .iter()
-        .filter(|r| r.kind == 0x07d0)
+        .filter(|r| r.kind == record_kind::GOBJ_HEADER)
         .nth(ordinal - 1)
         .ok_or("Missing object group")?
         .start;
     let end = rs
         .iter()
-        .find(|r| r.kind == 0x07d7 && r.start > start)
+        .find(|r| r.kind == record_kind::GOBJ_END && r.start > start)
         .ok_or("Unterminated object group")?
         .end;
     Ok(start..end)
@@ -114,17 +115,40 @@ pub fn decode_group(group: &[u8]) -> Result<PlotPoint, String> {
     let kinds = rs.iter().map(|r| r.kind).collect::<Vec<_>>();
     if !matches!(
         kinds.as_slice(),
-        [0x07d0, 0x07d2, 0x07d3, 0x07d7]
-            | [0x07d0, 0x07d2, 0x07d3, 0x232e, 0x07d7]
-            | [0x07d0, 0x07d2, 0x07d3, 0x07d5, 0x07d8, 0x07d7]
-            | [0x07d0, 0x07d2, 0x07d3, 0x07d5, 0x07d8, 0x232e, 0x07d7]
+        [
+            record_kind::GOBJ_HEADER,
+            record_kind::GOBJ_PARENTS,
+            record_kind::GOBJ_CONSTRAINT,
+            record_kind::GOBJ_END
+        ] | [
+            record_kind::GOBJ_HEADER,
+            record_kind::GOBJ_PARENTS,
+            record_kind::GOBJ_CONSTRAINT,
+            record_kind::GOBJ_AUX_FLAG,
+            record_kind::GOBJ_END
+        ] | [
+            record_kind::GOBJ_HEADER,
+            record_kind::GOBJ_PARENTS,
+            record_kind::GOBJ_CONSTRAINT,
+            record_kind::GOBJ_LABEL,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::GOBJ_END
+        ] | [
+            record_kind::GOBJ_HEADER,
+            record_kind::GOBJ_PARENTS,
+            record_kind::GOBJ_CONSTRAINT,
+            record_kind::GOBJ_LABEL,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::GOBJ_AUX_FLAG,
+            record_kind::GOBJ_END
+        ]
     ) || rs[0].data.len() != 28
         || rs[2].data.len() != 20
         || !rs.last().unwrap().data.is_empty()
     {
         return Err("Unsupported Plot Points record sequence".into());
     }
-    if kinds[3] == 0x07d5 {
+    if kinds[3] == record_kind::GOBJ_LABEL {
         crate::text_records::LabelAux::parse(&group[rs[3].data.clone()])?;
         if rs[4].data.len() != 2 {
             return Err("Invalid Plot Points label font".into());
@@ -132,7 +156,7 @@ pub fn decode_group(group: &[u8]) -> Result<PlotPoint, String> {
     }
     if rs
         .iter()
-        .any(|record| record.kind == 0x232e && !record.data.is_empty())
+        .any(|record| record.kind == record_kind::GOBJ_AUX_FLAG && !record.data.is_empty())
     {
         return Err("Unsupported Plot Points attribute payload".into());
     }
@@ -237,8 +261,14 @@ pub fn append_t1_plot(
         return Err("Expected GSP4 file".into());
     }
     let rs = records(base, 4)?;
-    let page = rs.iter().filter(|r| r.kind == 0x03e8).collect::<Vec<_>>();
-    let groups = rs.iter().filter(|r| r.kind == 0x07d0).collect::<Vec<_>>();
+    let page = rs
+        .iter()
+        .filter(|r| r.kind == record_kind::PAGE_START)
+        .collect::<Vec<_>>();
+    let groups = rs
+        .iter()
+        .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+        .collect::<Vec<_>>();
     if page.len() != 1 || page[0].data.len() < 28 || groups.len() != 8 {
         return Err("Expected one-page t[1] table and coordinate system".into());
     }
@@ -263,19 +293,24 @@ pub fn append_t1_plot(
     }
     let table_ref = rs
         .iter()
-        .find(|r| r.kind == 0x07d2 && r.start > groups[1].start)
+        .find(|r| r.kind == record_kind::GOBJ_PARENTS && r.start > groups[1].start)
         .ok_or("Missing table source")?;
     if base[table_ref.data.clone()] != 1_u32.to_le_bytes().repeat(2) {
         return Err("Only a table of t[1] is supported".into());
     }
     let marker = rs
         .iter()
-        .find(|r| r.kind == 0x2328)
+        .find(|r| r.kind == record_kind::LAST_MOVED_OBJECT)
         .ok_or("Missing selected table marker")?;
     if marker.data.len() != 4 || u32_at(base, marker.data.start) != 2 {
         return Err("Expected selected one-column table".into());
     }
-    if rs.iter().filter(|r| r.kind == 0x232d).count() != 1 {
+    if rs
+        .iter()
+        .filter(|r| r.kind == record_kind::MARKED_COORD_SYSTEM)
+        .count()
+        != 1
+    {
         return Err("Expected one active coordinate frame".into());
     }
     let mut output = base.to_vec();
@@ -343,7 +378,12 @@ mod tests {
         let file =
             include_bytes!("../../../tests/fixtures/plot_points_table_two_rows_original.gsp");
         let rs = records(file, 4).unwrap();
-        assert_eq!(rs.iter().filter(|r| r.kind == 0x07d0).count(), 9);
+        assert_eq!(
+            rs.iter()
+                .filter(|r| r.kind == record_kind::GOBJ_HEADER)
+                .count(),
+            9
+        );
         let point = decode_group(&file[last_group(file).unwrap()]).unwrap();
         assert_eq!(point.coordinate_system, 8);
     }
@@ -420,7 +460,7 @@ mod tests {
             let attribute = records(&group, 0)
                 .unwrap()
                 .into_iter()
-                .find(|record| record.kind == 0x232e)
+                .find(|record| record.kind == record_kind::GOBJ_AUX_FLAG)
                 .unwrap();
             let mut nonempty = group.clone();
             nonempty[attribute.start..attribute.start + 4].copy_from_slice(&2_u32.to_le_bytes());

@@ -2,6 +2,8 @@
 // the existing byte-decoding closures. `chunks_exact` is explicit and correct.
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
+pub use sketchpad_format::record_kind;
+
 pub mod action_records;
 pub mod coordinate_measure_records;
 pub mod demo;

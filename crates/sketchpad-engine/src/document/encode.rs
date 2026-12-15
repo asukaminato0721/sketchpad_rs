@@ -20,6 +20,7 @@ use crate::{
     coordinate_measure_records, function_records, graph, plot_axis_records, plot_points_records,
     text_object, value_equation_records,
 };
+use sketchpad_format::record_kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LocalRef(u32);
@@ -76,7 +77,7 @@ pub(super) fn append_framed_group(
     label: Option<&crate::text_records::LabelAux>,
     label_placement: LabelPlacement,
 ) -> Result<(), String> {
-    put_record(out, 0x07d0, header_bytes);
+    put_record(out, record_kind::GOBJ_HEADER, header_bytes);
     if label_placement == LabelPlacement::BeforeRefs
         && let Some(label) = label
     {
@@ -89,7 +90,7 @@ pub(super) fn append_framed_group(
         for r in refs {
             ref_bytes.extend_from_slice(&r.to_le_bytes());
         }
-        put_record(out, 0x07d2, &ref_bytes);
+        put_record(out, record_kind::GOBJ_PARENTS, &ref_bytes);
     }
     if label_placement == LabelPlacement::AfterRefs
         && let Some(label) = label
@@ -104,7 +105,7 @@ pub(super) fn append_framed_group(
     {
         out.extend_from_slice(&crate::text_records::encode_point_label_records(label));
     }
-    put_record(out, 0x07d7, &[]);
+    put_record(out, record_kind::GOBJ_END, &[]);
     Ok(())
 }
 
@@ -167,11 +168,11 @@ impl Document {
             sketchpad_format::records_from(group, 0).map_err(|error| error.to_string())?;
         let font = entries
             .iter()
-            .find(|r| r.kind == 0x07d8)
+            .find(|r| r.kind == record_kind::GOBJ_LABEL_STYLE)
             .ok_or("Caption is missing its font reference")?;
         let mut encoded = Vec::with_capacity(group.len() + label.payload().len() + 12);
         encoded.extend_from_slice(&group[..font.start]);
-        put_record(&mut encoded, 0x07d5, label.payload());
+        put_record(&mut encoded, record_kind::GOBJ_LABEL, label.payload());
         encoded.extend_from_slice(&group[font.start..]);
         Ok(encoded)
     }
@@ -265,7 +266,7 @@ impl Document {
         if self.page_count
             > records(&self.original)?
                 .iter()
-                .filter(|record| record.kind == 0x03e8)
+                .filter(|record| record.kind == record_kind::PAGE_START)
                 .count()
         {
             return self.encode_added_pages();
@@ -282,7 +283,9 @@ impl Document {
         self.can_save()?;
         let rs = records(&self.original)?;
         let mut out = self.original.to_vec();
-        if let Some(record) = document_records(&rs).find(|record| record.kind == 0x273a) {
+        if let Some(record) =
+            document_records(&rs).find(|record| record.kind == record_kind::ANGLE_UNIT_PREF)
+        {
             if record.data.len() != 2 {
                 return Err("Invalid angle-unit record".into());
             }
@@ -453,7 +456,7 @@ impl Document {
             out = picture.encode().to_vec();
         }
         for (page_index, record) in document_records(&rs)
-            .filter(|r| r.kind == 0x3e8)
+            .filter(|r| r.kind == record_kind::PAGE_START)
             .enumerate()
         {
             if self.objects.iter().any(|o| {
@@ -473,12 +476,14 @@ impl Document {
                 .ok_or("Missing coordinate-system header")?;
             let start = rs
                 .iter()
-                .position(|record| record.kind == 0x7d0 && record.data.start == header)
+                .position(|record| {
+                    record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                })
                 .ok_or("Missing coordinate-system group")?;
             let flag = rs[start + 1..]
                 .iter()
-                .take_while(|record| record.kind != 0x7d7)
-                .find(|record| record.kind == 0x0904 && record.data.len() == 8)
+                .take_while(|record| record.kind != record_kind::GOBJ_END)
+                .find(|record| record.kind == record_kind::GRID_STYLE && record.data.len() == 8)
                 .ok_or("Missing coordinate-system grid record")?;
             let (form, dotted) = self
                 .frame_styles
@@ -505,12 +510,14 @@ impl Document {
             let header = object.header_offset.ok_or("Missing axis header")?;
             let start = rs
                 .iter()
-                .position(|record| record.kind == 0x7d0 && record.data.start == header)
+                .position(|record| {
+                    record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                })
                 .ok_or("Missing axis group")?;
             let format = rs[start + 1..]
                 .iter()
-                .take_while(|record| record.kind != 0x7d7)
-                .find(|record| record.kind == 0x0905 && record.data.len() == 4)
+                .take_while(|record| record.kind != record_kind::GOBJ_END)
+                .find(|record| record.kind == record_kind::GRAPH_UNIT && record.data.len() == 4)
                 .ok_or("Missing axis format")?;
             let axis = match object.kind {
                 Kind::GraphAxis(_, _, axis)
@@ -534,13 +541,15 @@ impl Document {
                 .ok_or("Missing literal axis point header")?;
             let start = rs
                 .iter()
-                .position(|record| record.kind == 0x7d0 && record.data.start == header)
+                .position(|record| {
+                    record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                })
                 .ok_or("Missing literal axis point group")?;
             let constraint = rs[start + 1..]
                 .iter()
-                .take_while(|record| record.kind != 0x7d7)
+                .take_while(|record| record.kind != record_kind::GOBJ_END)
                 .find(|record| {
-                    record.kind == 0x07d3
+                    record.kind == record_kind::GOBJ_CONSTRAINT
                         && record.data.len() == 12
                         && u32_at(&out, record.data.start) == 123
                 })
@@ -559,23 +568,27 @@ impl Document {
             return self.patch_last_moved_marker(out);
         }
         let preamble = document_records(&rs)
-            .find(|r| r.kind == 0x3e8 && r.data.len() >= 28)
+            .find(|r| r.kind == record_kind::PAGE_START && r.data.len() >= 28)
             .ok_or("Missing document preamble")?;
         out[preamble.data.start + 24..preamble.data.start + 28]
             .copy_from_slice(&(self.objects.len() as u32).to_le_bytes());
         let trailer = document_records(&rs)
-            .find(|r| r.kind == 0x3e9)
+            .find(|r| r.kind == record_kind::PAGE_END)
             .ok_or("Missing document trailer")?
             .start;
         let last_group_end = document_records(&rs)
-            .filter(|r| r.kind == 0x7d7 && r.start < trailer)
+            .filter(|r| r.kind == record_kind::GOBJ_END && r.start < trailer)
             .map(|r| r.data.end)
             .max()
             .unwrap_or(0);
         let insert_at = document_records(&rs)
             .find(|r| {
-                matches!(r.kind, 0x2328 | 0x232d | 0x2331)
-                    && r.start >= last_group_end
+                matches!(
+                    r.kind,
+                    record_kind::LAST_MOVED_OBJECT
+                        | record_kind::MARKED_COORD_SYSTEM
+                        | record_kind::CUSTOM_TRANSFORM
+                ) && r.start >= last_group_end
                     && r.start < trailer
             })
             .map(|r| r.start)
@@ -597,7 +610,7 @@ impl Document {
             sketchpad_format::records_from(&added, 0).map_err(|error| error.to_string())?
         }
         .into_iter()
-        .filter(|record| record.kind == 0x07d0)
+        .filter(|record| record.kind == record_kind::GOBJ_HEADER)
         .collect();
         // Deleted additions are emitted here and removed by compact_deleted.
         // Their headers must stay aligned until that later pass remaps IDs.
@@ -640,16 +653,22 @@ impl Document {
             })
             .map(|o| o.id);
         if let Some(id) = last_marker_object {
-            if let Some(marker) = document_records(&rs)
-                .find(|r| r.kind == 0x2328 && r.start >= insert_at && r.start < trailer)
-            {
+            if let Some(marker) = document_records(&rs).find(|r| {
+                r.kind == record_kind::LAST_MOVED_OBJECT
+                    && r.start >= insert_at
+                    && r.start < trailer
+            }) {
                 if marker.data.len() == 4 {
                     let offset = marker.data.start + added_len;
                     out[offset..offset + 4].copy_from_slice(&(id as u32).to_le_bytes());
                 }
             } else {
                 let mut marker = Vec::new();
-                put_record(&mut marker, 0x2328, &(id as u32).to_le_bytes());
+                put_record(
+                    &mut marker,
+                    record_kind::LAST_MOVED_OBJECT,
+                    &(id as u32).to_le_bytes(),
+                );
                 out.splice(insert_at + added_len..insert_at + added_len, marker);
             }
         }
@@ -658,7 +677,7 @@ impl Document {
         if !picture_resources.is_empty() {
             let resource_at = out_records
                 .iter()
-                .find(|record| record.kind == 0x03ef)
+                .find(|record| record.kind == record_kind::RESOURCE_SECTION_END)
                 .ok_or("Missing picture resource section")?
                 .start;
             out.splice(
@@ -717,7 +736,7 @@ impl Document {
                 added,
                 &self.colorized_object_header(o, definition)?,
                 &refs,
-                &[(0x07d3, &payload)],
+                &[(record_kind::GOBJ_CONSTRAINT, &payload)],
                 o.label.as_ref(),
                 LabelPlacement::AfterExtra,
             );
@@ -775,7 +794,7 @@ impl Document {
                 added,
                 &h,
                 &local_refs(&ids),
-                &[(0x090a, &definition)],
+                &[(record_kind::ITERATION_DISPLAY, &definition)],
                 None,
                 LabelPlacement::None,
             );
@@ -820,7 +839,7 @@ impl Document {
                 added,
                 &h,
                 &local_refs(&ids),
-                &[(0x090a, &definition)],
+                &[(record_kind::ITERATION_DISPLAY, &definition)],
                 None,
                 LabelPlacement::None,
             );
@@ -882,7 +901,10 @@ impl Document {
                 &mut group,
                 &h,
                 &refs,
-                &[(0x090d, &placement), (0x07d8, &0u16.to_le_bytes())],
+                &[
+                    (record_kind::TABLE_LAYOUT, &placement),
+                    (record_kind::GOBJ_LABEL_STYLE, &0u16.to_le_bytes()),
+                ],
                 None,
                 LabelPlacement::None,
             )?;
@@ -1276,7 +1298,7 @@ impl Document {
                 let font = sketchpad_format::records_from(&group, 0)
                     .map_err(|error| error.to_string())?
                     .into_iter()
-                    .find(|r| r.kind == 0x07d8 && r.data.len() == 2)
+                    .find(|r| r.kind == record_kind::GOBJ_LABEL_STYLE && r.data.len() == 2)
                     .ok_or("Missing function text style")?;
                 group[font.data.start..font.data.end].copy_from_slice(&0_u16.to_le_bytes());
                 return finish_function_group(added, group, true);
@@ -1438,7 +1460,7 @@ impl Document {
                 added,
                 &h,
                 &refs,
-                &[(0x0902, definition.range_payload())],
+                &[(record_kind::PLOT_RANGE, definition.range_payload())],
                 o.label.as_ref(),
                 LabelPlacement::AfterExtra,
             );
@@ -1466,7 +1488,10 @@ impl Document {
                 added,
                 &h,
                 &refs,
-                &[(0x07d3, &constraint), (0x0902, definition.range_payload())],
+                &[
+                    (record_kind::GOBJ_CONSTRAINT, &constraint),
+                    (record_kind::PLOT_RANGE, definition.range_payload()),
+                ],
                 None,
                 LabelPlacement::None,
             );
@@ -1522,7 +1547,7 @@ impl Document {
                 added,
                 &h,
                 &local_refs(refs),
-                &[(0x0902, &range)],
+                &[(record_kind::PLOT_RANGE, &range)],
                 None,
                 LabelPlacement::None,
             );
@@ -1623,7 +1648,7 @@ impl Document {
                 added,
                 &h,
                 &local_refs(refs),
-                &[(0x0902, &range)],
+                &[(record_kind::PLOT_RANGE, &range)],
                 None,
                 LabelPlacement::None,
             );
@@ -1830,7 +1855,7 @@ impl Document {
                 added,
                 &h,
                 &local_refs(&[a, b, c]),
-                &[(0x090e, &marker)],
+                &[(record_kind::ANGLE_MARKER, &marker)],
                 o.label.as_ref(),
                 LabelPlacement::AfterExtra,
             );
@@ -1873,7 +1898,7 @@ impl Document {
                 added,
                 &h,
                 &[LocalRef::new(host as u32)],
-                &[(0x090f, &marker)],
+                &[(record_kind::SEGMENT_MARKER, &marker)],
                 None,
                 LabelPlacement::None,
             );
@@ -2066,7 +2091,7 @@ impl Document {
                 added,
                 &h,
                 &[],
-                &[(0x0899, &pair)],
+                &[(record_kind::POINT_COORDS, &pair)],
                 o.label.as_ref(),
                 label_placement,
             );
@@ -2121,7 +2146,7 @@ impl Document {
             _ => None,
         };
         let extra_slice: &[(u32, &[u8])] = match extra_payload.as_deref() {
-            Some(payload) => &[(0x07d3, payload)],
+            Some(payload) => &[(record_kind::GOBJ_CONSTRAINT, payload)],
             None => &[],
         };
         append_framed_group(

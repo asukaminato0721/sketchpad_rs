@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn multi_page_point_additions_refuse_cross_page_hosts() {
@@ -16,12 +17,12 @@ fn points_on_lines_and_rays_match_native_groups_and_move() {
         let rs = records(bytes).unwrap();
         let start = rs
             .iter()
-            .rfind(|record| record.kind == 0x07d0)
+            .rfind(|record| record.kind == record_kind::GOBJ_HEADER)
             .unwrap()
             .start;
         let end = rs
             .iter()
-            .rfind(|record| record.kind == 0x07d7)
+            .rfind(|record| record.kind == record_kind::GOBJ_END)
             .unwrap()
             .data
             .end;
@@ -233,12 +234,12 @@ fn multi_page_straight_and_circle_use_page_local_parents() {
         let entries = records(bytes).unwrap();
         let start = entries
             .iter()
-            .rposition(|entry| entry.kind == 0x07d0)
+            .rposition(|entry| entry.kind == record_kind::GOBJ_HEADER)
             .unwrap();
         let end = start
             + entries[start..]
                 .iter()
-                .position(|entry| entry.kind == 0x07d7)
+                .position(|entry| entry.kind == record_kind::GOBJ_END)
                 .unwrap();
         &bytes[entries[start].start..entries[end].data.end]
     }
@@ -343,12 +344,12 @@ fn multi_page_midpoint_and_circle_by_segment_match_native_groups() {
         let entries = records(bytes).unwrap();
         let start = entries
             .iter()
-            .rposition(|entry| entry.kind == 0x07d0)
+            .rposition(|entry| entry.kind == record_kind::GOBJ_HEADER)
             .unwrap();
         let end = start
             + entries[start..]
                 .iter()
-                .position(|entry| entry.kind == 0x07d7)
+                .position(|entry| entry.kind == record_kind::GOBJ_END)
                 .unwrap();
         &bytes[entries[start].start..entries[end].data.end]
     }
@@ -423,7 +424,7 @@ fn multi_page_derived_lines_and_intersections_save() {
         let start = entries
             .iter()
             .position(|entry| {
-                entry.kind == 0x07d0
+                entry.kind == record_kind::GOBJ_HEADER
                     && entry.data.len() >= 2
                     && u16::from_le_bytes(
                         bytes[entry.data.start..entry.data.start + 2]
@@ -435,7 +436,7 @@ fn multi_page_derived_lines_and_intersections_save() {
         let end = start
             + entries[start..]
                 .iter()
-                .position(|entry| entry.kind == 0x07d7)
+                .position(|entry| entry.kind == record_kind::GOBJ_END)
                 .unwrap();
         &bytes[entries[start].start..entries[end].data.end]
     }

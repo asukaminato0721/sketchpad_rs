@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_engine::record_kind;
 
 #[test]
 #[ignore = "Set SKETCHPAD_MATH_SAMPLE to the junior mathematics teaching sample"]
@@ -510,7 +511,7 @@ fn copy_and_paste_segment_to_first_page() {
         let record = sketchpad_engine::document::records(&expected)
             .unwrap()
             .into_iter()
-            .find(|r| r.kind == 0x0384)
+            .find(|r| r.kind == record_kind::DOC_HEADER)
             .unwrap();
         expected[record.data.start + 16..record.data.start + 18]
             .copy_from_slice(&0_u16.to_le_bytes());

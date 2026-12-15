@@ -2,6 +2,7 @@
 use super::referenced_text::{ReferenceRole, ReferencedRun, ReferencedText};
 use super::{Document, Kind, Object};
 use crate::text_object::{RichTextRun, TextRect};
+use sketchpad_format::record_kind;
 
 const LEGACY_GBK_CAPTION_HEADER: [u8; 16] = [73, 0, 0, 0, 0, 0, 0, 0, 59, 0, 1, 0, 255, 0, 0, 110];
 
@@ -171,16 +172,22 @@ pub(super) fn decode_group(
     if at != group.len() {
         return None;
     }
-    let [(0x7d0, _), (0x7d2, refs), (0x8fc, rich), rest @ ..] = records.as_slice() else {
+    let [
+        (record_kind::GOBJ_HEADER, _),
+        (record_kind::GOBJ_PARENTS, refs),
+        (record_kind::RICH_TEXT, rich),
+        rest @ ..,
+    ] = records.as_slice()
+    else {
         return None;
     };
-    let rest = if let [(0x7d5, label), rest @ ..] = rest {
+    let rest = if let [(record_kind::GOBJ_LABEL, label), rest @ ..] = rest {
         crate::text_records::LabelAux::parse(label).ok()?;
         rest
     } else {
         rest
     };
-    let [(0x7d8, font), tail @ ..] = rest else {
+    let [(record_kind::GOBJ_LABEL_STYLE, font), tail @ ..] = rest else {
         return None;
     };
     if refs.len() != 4 + 4 * parents.len()
@@ -192,8 +199,8 @@ pub(super) fn decode_group(
     if usize::from(u16::from_le_bytes((*font).try_into().ok()?)) >= font_count {
         return None;
     }
-    if !matches!(tail,[(0x7d7,p)] if p.is_empty())
-        && !matches!(tail,[(0x232e,p),(0x7d7,q)] if p.is_empty()&&q.is_empty())
+    if !matches!(tail,[(record_kind::GOBJ_END,p)] if p.is_empty())
+        && !matches!(tail,[(record_kind::GOBJ_AUX_FLAG,p),(record_kind::GOBJ_END,q)] if p.is_empty()&&q.is_empty())
     {
         return None;
     }
@@ -697,17 +704,21 @@ pub(super) fn encode_group(object: &Object, parents: &[u32], text: &ReferencedTe
     // Native class zero/subtype59 referenced-caption header.
     let header = modern_header(object.visible, object.presentation_suppressed);
     let mut group = Vec::new();
-    put_record(&mut group, 0x7d0, &header);
+    put_record(&mut group, record_kind::GOBJ_HEADER, &header);
     let mut refs = (parents.len() as u32).to_le_bytes().to_vec();
     for parent in parents {
         refs.extend_from_slice(&parent.to_le_bytes());
     }
-    put_record(&mut group, 0x7d2, &refs);
-    put_record(&mut group, 0x8fc, text.rich_bytes());
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &refs);
+    put_record(&mut group, record_kind::RICH_TEXT, text.rich_bytes());
     if let Some(label) = &object.label {
-        put_record(&mut group, 0x7d5, label.payload());
+        put_record(&mut group, record_kind::GOBJ_LABEL, label.payload());
     }
-    put_record(&mut group, 0x7d8, &0u16.to_le_bytes());
-    put_record(&mut group, 0x7d7, &[]);
+    put_record(
+        &mut group,
+        record_kind::GOBJ_LABEL_STYLE,
+        &0u16.to_le_bytes(),
+    );
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     group
 }

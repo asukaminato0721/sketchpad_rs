@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn fixtures_preserve_bytes() {
@@ -168,34 +169,42 @@ fn malformed_zero_references_and_oversized_table_rows_do_not_panic() {
         15u16, 41, 42, 43, 44, 46, 48, 50, 51, 62, 65, 66, 67, 72, 79, 86, 91, 94, 95, 123,
     ] {
         let mut bytes = b"GSP4".to_vec();
-        put_record(&mut bytes, 0x03e8, &[0; 28]);
+        put_record(&mut bytes, record_kind::PAGE_START, &[0; 28]);
         let mut header = [0u8; 28];
         header[..2].copy_from_slice(&code.to_le_bytes());
-        put_record(&mut bytes, 0x07d0, &header);
+        put_record(&mut bytes, record_kind::GOBJ_HEADER, &header);
         // Reference record containing 0-IDs (2 refs: [0, 0])
-        put_record(&mut bytes, 0x07d2, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        put_record(&mut bytes, 0x07d7, &[]);
-        put_record(&mut bytes, 0x03e9, &[]);
+        put_record(
+            &mut bytes,
+            record_kind::GOBJ_PARENTS,
+            &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        );
+        put_record(&mut bytes, record_kind::GOBJ_END, &[]);
+        put_record(&mut bytes, record_kind::PAGE_END, &[]);
         let _ = Document::from_bytes(&bytes, None);
     }
 
     // Crafted one-column table declaring u16::MAX rows in a tiny layout.
     let mut table_group = Vec::new();
-    put_record(&mut table_group, 0x07d0, &[0; 28]);
-    put_record(&mut table_group, 0x07d2, &[1, 0, 0, 0, 1, 0, 0, 0]);
+    put_record(&mut table_group, record_kind::GOBJ_HEADER, &[0; 28]);
+    put_record(
+        &mut table_group,
+        record_kind::GOBJ_PARENTS,
+        &[1, 0, 0, 0, 1, 0, 0, 0],
+    );
     let mut layout = vec![0u8; 60];
     layout[16..18].copy_from_slice(&u16::MAX.to_le_bytes());
-    put_record(&mut table_group, 0x090d, &layout);
-    put_record(&mut table_group, 0x07d8, &[0, 0]);
-    put_record(&mut table_group, 0x07d7, &[]);
+    put_record(&mut table_group, record_kind::TABLE_LAYOUT, &layout);
+    put_record(&mut table_group, record_kind::GOBJ_LABEL_STYLE, &[0, 0]);
+    put_record(&mut table_group, record_kind::GOBJ_END, &[]);
     assert!(crate::table_records::TableGroup::parse(&table_group).is_err());
 
     // Crafted parameter with odd-length (93-byte) 0x0907 payload + 1 alignment byte.
     let mut param_group = Vec::new();
-    put_record(&mut param_group, 0x07d0, &[0; 28]);
-    put_record(&mut param_group, 0x0907, &[0; 93]);
-    put_record(&mut param_group, 0x07d8, &[0, 0]);
-    put_record(&mut param_group, 0x08a3, &[0; 8]);
-    put_record(&mut param_group, 0x07d7, &[]);
+    put_record(&mut param_group, record_kind::GOBJ_HEADER, &[0; 28]);
+    put_record(&mut param_group, record_kind::CALCULATION_PAYLOAD, &[0; 93]);
+    put_record(&mut param_group, record_kind::GOBJ_LABEL_STYLE, &[0, 0]);
+    put_record(&mut param_group, record_kind::NUMBER_BOX, &[0; 8]);
+    put_record(&mut param_group, record_kind::GOBJ_END, &[]);
     assert!(crate::table_records::ParameterGroup::parse(&param_group).is_err());
 }

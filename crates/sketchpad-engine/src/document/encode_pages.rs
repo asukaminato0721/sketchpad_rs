@@ -14,6 +14,7 @@ use crate::action_records::{
     MovementButtonGroup, PresentationButtonGroup, ScrollButtonGroup, SoundButtonGroup,
 };
 use crate::style_records;
+use sketchpad_format::record_kind;
 use std::collections::BTreeSet;
 
 impl Document {
@@ -54,7 +55,7 @@ impl Document {
                 out.extend_from_slice(&bytes[record.start..end]);
                 continue;
             }
-            if record.kind == 0x7d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 group_id += 1;
                 dropping = self
                     .objects
@@ -62,10 +63,10 @@ impl Document {
                     .ok_or("Object group count mismatch")?
                     .deleted;
             }
-            if !dropping && record.kind != 0x2328 {
+            if !dropping && record.kind != record_kind::LAST_MOVED_OBJECT {
                 let end = rs.get(index + 1).map_or(bytes.len(), |next| next.start);
                 let mut raw = bytes[record.start..end].to_vec();
-                if record.kind == 0x232d {
+                if record.kind == record_kind::MARKED_COORD_SYSTEM {
                     if record.data.len() != 4 {
                         return Err("Invalid coordinate-system page link".into());
                     }
@@ -76,7 +77,7 @@ impl Document {
                     }
                     raw[8..12].copy_from_slice(&(new as u32).to_le_bytes());
                 }
-                if record.kind == 0x2331 {
+                if record.kind == record_kind::CUSTOM_TRANSFORM {
                     let definition =
                         super::CustomTransformDefinition::parse(&bytes[record.data.clone()])
                             .ok_or("Invalid custom-transform definition")?;
@@ -92,13 +93,13 @@ impl Document {
                     raw[8..12].copy_from_slice(&(seed as u32).to_le_bytes());
                     raw[12..16].copy_from_slice(&(output as u32).to_le_bytes());
                 }
-                if record.kind == 0x3e8 {
+                if record.kind == record_kind::PAGE_START {
                     if record.data.len() < 28 {
                         return Err("Short page preamble".into());
                     }
                     raw[32..36].copy_from_slice(&(kept as u32).to_le_bytes());
                 }
-                if record.kind == 0x7d2 {
+                if record.kind == record_kind::GOBJ_PARENTS {
                     let payload = &bytes[record.data.clone()];
                     if payload.len() < 4
                         || !(payload.len() - 4).is_multiple_of(4)
@@ -117,7 +118,7 @@ impl Document {
                 }
                 out.extend_from_slice(&raw);
             }
-            if record.kind == 0x7d7 {
+            if record.kind == record_kind::GOBJ_END {
                 dropping = false;
             }
         }
@@ -179,7 +180,7 @@ impl Document {
             let end = rs.get(index + 1).map_or(bytes.len(), |next| next.start);
             let mut raw = bytes[record.start..end].to_vec();
             match record.kind {
-                0x03e8 => {
+                record_kind::PAGE_START => {
                     if current_page.is_some()
                         || inside_group
                         || record.data.len() < 28
@@ -197,7 +198,7 @@ impl Document {
                     raw[32..36].copy_from_slice(&survivor_counts[pages_seen].to_le_bytes());
                     pages_seen += 1;
                 }
-                0x07d0 => {
+                record_kind::GOBJ_HEADER => {
                     if inside_group {
                         return Err("Nested object group during deletion".into());
                     }
@@ -209,7 +210,7 @@ impl Document {
                     inside_group = true;
                     dropping = object.deleted;
                 }
-                0x07d2 if inside_group && !dropping => {
+                record_kind::GOBJ_PARENTS if inside_group && !dropping => {
                     let page = current_page.ok_or("Object references outside page")?;
                     let payload = &bytes[record.data.clone()];
                     if payload.len() < 4
@@ -228,22 +229,22 @@ impl Document {
                             .copy_from_slice(&new.to_le_bytes());
                     }
                 }
-                0x07d2 if !inside_group => {
+                record_kind::GOBJ_PARENTS if !inside_group => {
                     return Err("Object references outside group".into());
                 }
-                0x07d7 => {
+                record_kind::GOBJ_END => {
                     if !inside_group {
                         return Err("Object terminator outside group".into());
                     }
                 }
-                0x03e9 => {
+                record_kind::PAGE_END => {
                     let page = current_page.ok_or("Page trailer without preamble")?;
                     if inside_group || group_ordinal != page_objects[page].len() {
                         return Err("Object group count mismatch on page".into());
                     }
                     current_page = None;
                 }
-                0x232d => {
+                record_kind::MARKED_COORD_SYSTEM => {
                     let page = current_page.ok_or("Page link outside page")?;
                     if record.data.len() != 4 {
                         return Err("Invalid page link during deletion".into());
@@ -255,18 +256,27 @@ impl Document {
                         .ok_or("Page link refers to a deleted object")?;
                     raw[8..12].copy_from_slice(&new.to_le_bytes());
                 }
-                0x2328 if !inside_group => continue,
+                record_kind::LAST_MOVED_OBJECT if !inside_group => continue,
                 _ => {}
             }
-            let literal_text_record = matches!(record.kind, 0x08fc | 0x0898)
-                && current_page
-                    .and_then(|page| page_objects[page].get(group_ordinal.saturating_sub(1)))
-                    .is_some_and(|object| matches!(object.kind, Kind::PlainText { .. }));
+            let literal_text_record =
+                matches!(record.kind, record_kind::RICH_TEXT | record_kind::TEXT_RECT)
+                    && current_page
+                        .and_then(|page| page_objects[page].get(group_ordinal.saturating_sub(1)))
+                        .is_some_and(|object| matches!(object.kind, Kind::PlainText { .. }));
             if inside_group
                 && !literal_text_record
                 && !matches!(
                     record.kind,
-                    0x07d0 | 0x07d2 | 0x07d3 | 0x07d5 | 0x07d7 | 0x07d8 | 0x0899 | 0x0903 | 0x0906
+                    record_kind::GOBJ_HEADER
+                        | record_kind::GOBJ_PARENTS
+                        | record_kind::GOBJ_CONSTRAINT
+                        | record_kind::GOBJ_LABEL
+                        | record_kind::GOBJ_END
+                        | record_kind::GOBJ_LABEL_STYLE
+                        | record_kind::POINT_COORDS
+                        | record_kind::AXIS_FORMAT
+                        | record_kind::ACTION_PAYLOAD
                 )
             {
                 return Err("Object group has unsupported deletion records".into());
@@ -274,7 +284,7 @@ impl Document {
             if !dropping {
                 out.extend_from_slice(&raw);
             }
-            if record.kind == 0x07d7 {
+            if record.kind == record_kind::GOBJ_END {
                 inside_group = false;
                 dropping = false;
             }
@@ -287,7 +297,10 @@ impl Document {
     }
     pub(super) fn encode_added_pages(&self) -> Result<Vec<u8>, String> {
         let rs = records(&self.original)?;
-        let old_count = rs.iter().filter(|record| record.kind == 0x03e8).count();
+        let old_count = rs
+            .iter()
+            .filter(|record| record.kind == record_kind::PAGE_START)
+            .count();
         if old_count == 0
             || self.page_count <= old_count
             || self.page_count > 32768
@@ -297,15 +310,17 @@ impl Document {
         }
         let header = rs
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .ok_or("Missing document page header")?;
         let end = rs
             .last()
-            .filter(|record| record.kind == 0x0385)
+            .filter(|record| record.kind == record_kind::DOC_END)
             .ok_or("Missing document end record")?;
         let page_metadata: Vec<_> = rs
             .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
+            .filter(|record| {
+                record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+            })
             .collect();
         if page_metadata.len() != old_count
             || u16::from_le_bytes(
@@ -326,7 +341,7 @@ impl Document {
         let expanded_records = records(&expanded)?;
         let expanded_header = expanded_records
             .iter()
-            .find(|record| record.kind == 0x0384 && record.data.len() == 28)
+            .find(|record| record.kind == record_kind::DOC_HEADER && record.data.len() == 28)
             .ok_or("Missing expanded document header")?;
         let header_start = expanded_header.data.start;
         expanded[header_start + 2..header_start + 4]
@@ -336,10 +351,9 @@ impl Document {
         expanded[header_start + 24..header_start + 28]
             .copy_from_slice(&((self.page_count + 1) as u32).to_le_bytes());
         let page_marker = (self.page_count * 2 - 1) as u16;
-        for record in expanded_records
-            .iter()
-            .filter(|record| record.kind == 0x0386 && record.data.len() == 216)
-        {
+        for record in expanded_records.iter().filter(|record| {
+            record.kind == record_kind::PAGE_SHELL_START && record.data.len() == 216
+        }) {
             expanded[record.data.start + 6..record.data.start + 8]
                 .copy_from_slice(&page_marker.to_le_bytes());
             expanded[record.data.start + 8..record.data.start + 10]
@@ -417,12 +431,15 @@ impl Document {
         let rs = records(&out)?;
         let source_headers: Vec<_> = document_record_indices(&rs)
             .into_iter()
-            .filter(|index| rs[*index].kind == 0x07d0)
+            .filter(|index| rs[*index].kind == record_kind::GOBJ_HEADER)
             .collect();
         if source_headers.len() != self.source_count {
             return Err("Source object group count mismatch".into());
         }
-        let preambles: Vec<_> = rs.iter().filter(|record| record.kind == 0x3e8).collect();
+        let preambles: Vec<_> = rs
+            .iter()
+            .filter(|record| record.kind == record_kind::PAGE_START)
+            .collect();
         if preambles.len() != self.page_count {
             return Err("Page preamble count mismatch".into());
         }
@@ -435,7 +452,7 @@ impl Document {
             let trailer = rs
                 .iter()
                 .find(|record| {
-                    record.kind == 0x3e9
+                    record.kind == record_kind::PAGE_END
                         && record.start > preamble.start
                         && record.start < next_page
                 })
@@ -459,7 +476,9 @@ impl Document {
             let last_group_end = rs
                 .iter()
                 .filter(|record| {
-                    record.kind == 0x7d7 && record.start > preamble.start && record.start < trailer
+                    record.kind == record_kind::GOBJ_END
+                        && record.start > preamble.start
+                        && record.start < trailer
                 })
                 .map(|record| record.data.end)
                 .max()
@@ -467,8 +486,10 @@ impl Document {
             let insert_at = rs
                 .iter()
                 .find(|record| {
-                    matches!(record.kind, 0x2328 | 0x232d)
-                        && record.start >= last_group_end
+                    matches!(
+                        record.kind,
+                        record_kind::LAST_MOVED_OBJECT | record_kind::MARKED_COORD_SYSTEM
+                    ) && record.start >= last_group_end
                         && record.start < trailer
                 })
                 .map(|record| record.start)
@@ -557,7 +578,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &refs,
-                            &[(0x07d3, &payload)],
+                            &[(record_kind::GOBJ_CONSTRAINT, &payload)],
                             object.label.as_ref(),
                             LabelPlacement::AfterExtra,
                         )?;
@@ -591,7 +612,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &[],
-                            &[(0x0899, &coordinates)],
+                            &[(record_kind::POINT_COORDS, &coordinates)],
                             object.label.as_ref(),
                             LabelPlacement::BeforeRefs,
                         )?;
@@ -677,7 +698,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &[local_host],
-                            &[(0x07d3, &constraint)],
+                            &[(record_kind::GOBJ_CONSTRAINT, &constraint)],
                             object.label.as_ref(),
                             LabelPlacement::BeforeRefs,
                         )?;
@@ -715,7 +736,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &[local_host],
-                            &[(0x07d3, &constraint)],
+                            &[(record_kind::GOBJ_CONSTRAINT, &constraint)],
                             object.label.as_ref(),
                             LabelPlacement::AfterExtra,
                         )?;
@@ -741,7 +762,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &[local_host],
-                            &[(0x07d3, &constraint)],
+                            &[(record_kind::GOBJ_CONSTRAINT, &constraint)],
                             object.label.as_ref(),
                             LabelPlacement::BeforeRefs,
                         )?;
@@ -831,7 +852,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &[local_host],
-                            &[(0x090f, &marker)],
+                            &[(record_kind::SEGMENT_MARKER, &marker)],
                             None,
                             LabelPlacement::None,
                         )?;
@@ -939,7 +960,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &refs,
-                            &[(0x07d3, &payload)],
+                            &[(record_kind::GOBJ_CONSTRAINT, &payload)],
                             object.label.as_ref(),
                             LabelPlacement::AfterExtra,
                         )?;
@@ -1069,7 +1090,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &refs,
-                            &[(0x0902, definition.range_payload())],
+                            &[(record_kind::PLOT_RANGE, definition.range_payload())],
                             None,
                             LabelPlacement::None,
                         )?;
@@ -1094,7 +1115,10 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &refs,
-                            &[(0x07d3, &constraint), (0x0902, definition.range_payload())],
+                            &[
+                                (record_kind::GOBJ_CONSTRAINT, &constraint),
+                                (record_kind::PLOT_RANGE, definition.range_payload()),
+                            ],
                             None,
                             LabelPlacement::None,
                         )?;
@@ -1364,8 +1388,11 @@ impl Document {
                                     .ok_or("Missing destination button group")?;
                                 let action = rs[header_index + 1..]
                                     .iter()
-                                    .take_while(|record| record.kind != 0x07d7)
-                                    .find(|record| record.kind == 0x0906 && record.data.len() >= 20)
+                                    .take_while(|record| record.kind != record_kind::GOBJ_END)
+                                    .find(|record| {
+                                        record.kind == record_kind::ACTION_PAYLOAD
+                                            && record.data.len() >= 20
+                                    })
                                     .ok_or("Missing destination button action")?;
                                 out[action.data.start + 18..action.data.start + 20]
                                     .copy_from_slice(&1u16.to_le_bytes());
@@ -1596,7 +1623,7 @@ impl Document {
         let mut edits = Vec::new();
         let starts = document_record_indices(&rs)
             .into_iter()
-            .filter(|&index| rs[index].kind == 0x07d0)
+            .filter(|&index| rs[index].kind == record_kind::GOBJ_HEADER)
             .collect::<Vec<_>>();
         if starts.len() != ordered.objects.len() {
             return Err("Multi-page object group count mismatch".into());
@@ -1607,16 +1634,16 @@ impl Document {
             };
             let group = rs[start + 1..]
                 .iter()
-                .take_while(|record| record.kind != 0x07d7)
+                .take_while(|record| record.kind != record_kind::GOBJ_END)
                 .collect::<Vec<_>>();
             let header = &rs[start];
             let rich = group
                 .iter()
-                .find(|record| record.kind == 0x08fc)
+                .find(|record| record.kind == record_kind::RICH_TEXT)
                 .ok_or("Missing free-text payload")?;
             let bbox = group
                 .iter()
-                .find(|record| record.kind == 0x0898)
+                .find(|record| record.kind == record_kind::TEXT_RECT)
                 .ok_or("Missing free-text box")?;
             if bytes[header.data.clone()] == crate::text_object::LEGACY_TEXT_HEADER
                 && object
@@ -1627,7 +1654,7 @@ impl Document {
                 let mut replacement = Vec::new();
                 put_record(
                     &mut replacement,
-                    0x07d0,
+                    record_kind::GOBJ_HEADER,
                     &crate::text_object::modern_text_header(
                         object.visible,
                         object.presentation_suppressed,
@@ -2031,7 +2058,9 @@ impl Document {
                     return Err("Cannot change drawing order of an unsupported interior".into());
                 }
                 if !rs.iter().any(|record| {
-                    record.kind == 0x07d0 && record.data.start == header && record.data.len() == 28
+                    record.kind == record_kind::GOBJ_HEADER
+                        && record.data.start == header
+                        && record.data.len() == 28
                 }) {
                     return Err("Polygon drawing order is unavailable in this header".into());
                 }
@@ -2045,7 +2074,9 @@ impl Document {
             if saved.tracing != current.tracing {
                 let record = rs
                     .iter()
-                    .find(|record| record.kind == 0x07d0 && record.data.start == header)
+                    .find(|record| {
+                        record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                    })
                     .ok_or("Missing traced object header")?;
                 if record.data.len() < 5 {
                     return Err("Short traced object header".into());
@@ -2055,7 +2086,9 @@ impl Document {
             if saved.visual_style != current.visual_style {
                 let record = rs
                     .iter()
-                    .find(|record| record.kind == 0x07d0 && record.data.start == header)
+                    .find(|record| {
+                        record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                    })
                     .ok_or("Missing styled object header")?;
                 let style = current.visual_style.ok_or("Missing object style")?;
                 style_records::set_visual_style(&mut out[record.data.clone()], style)
@@ -2199,11 +2232,13 @@ impl Document {
             if let Some(mut replacement) = numeric_replacement {
                 let start_index = rs
                     .iter()
-                    .position(|record| record.kind == 0x07d0 && record.data.start == header)
+                    .position(|record| {
+                        record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+                    })
                     .ok_or("Missing saved numeric group header")?;
                 let end_record = rs[start_index..]
                     .iter()
-                    .find(|record| record.kind == 0x07d7)
+                    .find(|record| record.kind == record_kind::GOBJ_END)
                     .ok_or("Missing saved numeric group terminator")?;
                 let start = rs[start_index].start;
                 let end = end_record.data.end + end_record.data.len() % 2;
@@ -2241,7 +2276,7 @@ impl Document {
                 if !payload.len().is_multiple_of(2) {
                     payload.push(0);
                 }
-                put_record(&mut replacement, 0x044c, &payload);
+                put_record(&mut replacement, record_kind::SECTION_TITLE, &payload);
             }
             let (start, end) = if let Some(index) = title {
                 (rs[*index].start, rs[*index + 1].start)

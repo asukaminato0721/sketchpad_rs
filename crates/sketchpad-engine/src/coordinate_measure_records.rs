@@ -1,6 +1,7 @@
 //! Record support for the point-coordinate measurements observed in Sketchpad 5.
 //! Unknown layouts are rejected rather than rewritten.
 
+use sketchpad_format::record_kind;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,8 +125,8 @@ use sketchpad_format::{records_from as records, u32_at};
 pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     let rs = records(group, 0)?;
     if rs.len() < 4
-        || rs[0].kind != 0x07d0
-        || rs.last().unwrap().kind != 0x07d7
+        || rs[0].kind != record_kind::GOBJ_HEADER
+        || rs.last().unwrap().kind != record_kind::GOBJ_END
         || rs.last().unwrap().end != group.len()
         || rs[0].data.len() != 28
     {
@@ -135,7 +136,7 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     let kind =
         CoordinateMeasureKind::from_code(u16::from_le_bytes(header[..2].try_into().unwrap()))
             .ok_or("Unsupported coordinate measurement code")?;
-    let labeled = rs.get(3).is_some_and(|r| r.kind == 0x07d5);
+    let labeled = rs.get(3).is_some_and(|r| r.kind == record_kind::GOBJ_LABEL);
     let style_index = if labeled { 4 } else { 3 };
     let marker_index = rs.len().checked_sub(2).filter(|&index| {
         matches!(
@@ -146,12 +147,24 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
                 | CoordinateMeasureKind::GraphCoordinateY
         ) && labeled
             && header[6..10] == [7, 0, 51, 0]
-            && rs[index].kind == 0x232e
+            && rs[index].kind == record_kind::GOBJ_AUX_FLAG
             && rs[index].data.is_empty()
     });
     let expected: &[u32] = match kind {
-        CoordinateMeasureKind::Coordinates => &[0x07d0, 0x07d2, 0x08fc, 0x07d8, 0x07d7],
-        _ => &[0x07d0, 0x07d2, 0x0903, 0x07d8, 0x07d7],
+        CoordinateMeasureKind::Coordinates => &[
+            record_kind::GOBJ_HEADER,
+            record_kind::GOBJ_PARENTS,
+            record_kind::RICH_TEXT,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::GOBJ_END,
+        ],
+        _ => &[
+            record_kind::GOBJ_HEADER,
+            record_kind::GOBJ_PARENTS,
+            record_kind::AXIS_FORMAT,
+            record_kind::GOBJ_LABEL_STYLE,
+            record_kind::GOBJ_END,
+        ],
     };
     if rs
         .iter()
@@ -180,7 +193,7 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     let aux = &group[rs[2].data.clone()];
     if kind == CoordinateMeasureKind::Coordinates {
         if aux.len() < 20
-            || u32_at(aux, 0) != 0x08fc
+            || u32_at(aux, 0) != record_kind::RICH_TEXT
             // Older Native writers exclude a preserved two-byte cache tail
             // from the inner size, as they also do for equation readouts.
             || !matches!(aux.len().checked_sub(u32_at(aux, 4) as usize), Some(0 | 2))
@@ -246,11 +259,11 @@ fn last_group(bytes: &[u8]) -> Result<Range<usize>, String> {
     let rs = records(bytes, 4)?;
     let end = rs
         .iter()
-        .rposition(|r| r.kind == 0x07d7)
+        .rposition(|r| r.kind == record_kind::GOBJ_END)
         .ok_or("No object group")?;
     let start = rs[..end]
         .iter()
-        .rposition(|r| r.kind == 0x07d0)
+        .rposition(|r| r.kind == record_kind::GOBJ_HEADER)
         .ok_or("No object header")?;
     Ok(rs[start].start..rs[end].end)
 }
@@ -315,7 +328,7 @@ pub fn encode_on_original_base(
     let rs = records(&bytes, 4)?;
     let page = rs
         .iter()
-        .find(|r| r.kind == 0x03e8)
+        .find(|r| r.kind == record_kind::PAGE_START)
         .ok_or("No page record")?;
     if u32_at(&bytes, page.data.start + 24) != 9 {
         return Err("Unexpected base object count".into());
@@ -323,7 +336,7 @@ pub fn encode_on_original_base(
     let page_count_offset = page.data.start + 24;
     let link = rs
         .iter()
-        .find(|r| r.kind == 0x232d)
+        .find(|r| r.kind == record_kind::MARKED_COORD_SYSTEM)
         .ok_or("No coordinate-system link")?;
     if u32_at(&bytes, link.data.start) != 9 {
         return Err("Unexpected coordinate-system link".into());

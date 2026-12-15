@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 const BINARY: &[u8] =
     include_bytes!("../../../../../tests/fixtures/decimal_to_binary_imported.gsp");
@@ -7,13 +8,13 @@ fn object_group(bytes: &[u8], id: usize) -> Vec<u8> {
     let rs = records(bytes).unwrap();
     let start = rs
         .iter()
-        .filter(|r| r.kind == 0x07d0)
+        .filter(|r| r.kind == record_kind::GOBJ_HEADER)
         .nth(id - 1)
         .unwrap()
         .start;
     let end = rs
         .iter()
-        .find(|r| r.start > start && r.kind == 0x07d7)
+        .find(|r| r.start > start && r.kind == record_kind::GOBJ_END)
         .unwrap()
         .data
         .end;

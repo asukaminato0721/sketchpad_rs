@@ -5,6 +5,7 @@ use crate::action_records::{
     AnimationButtonGroup, HideShowButtonGroup, LinkPageButtonGroup, LinkUrlButtonGroup,
     MovementButtonGroup, PresentationButtonGroup, ScrollButtonGroup, SoundButtonGroup,
 };
+use sketchpad_format::record_kind;
 
 impl Document {
     pub(super) fn patch_action_groups(&self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -69,10 +70,10 @@ impl Document {
         let mut edits = Vec::new();
         for index in document_record_indices(&rs) {
             let record = &rs[index];
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 current = Some(index);
             }
-            if record.kind != 0x07d7 {
+            if record.kind != record_kind::GOBJ_END {
                 continue;
             }
             let start_index = current.take().ok_or("Action group lacks a header")?;

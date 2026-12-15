@@ -1,15 +1,16 @@
 use super::Document;
 use super::records::{header, put_record, records};
+use sketchpad_format::record_kind;
 
 impl Document {
     pub(super) fn needs_legacy_upgrade(&self) -> Result<bool, String> {
         let rs = records(&self.original)?;
         Ok(rs.iter().any(|record| {
-            record.kind == 0x0384
+            record.kind == record_kind::DOC_HEADER
                 && self.original.get(record.data.start..record.data.start + 2) == Some(&[4, 0])
         }) && rs
             .iter()
-            .any(|record| record.kind == 0x07d0 && record.data.len() == 16))
+            .any(|record| record.kind == record_kind::GOBJ_HEADER && record.data.len() == 16))
     }
 
     pub(super) fn upgrade_legacy_document(&mut self) -> Result<(), String> {
@@ -20,14 +21,14 @@ impl Document {
         let mut upgraded = b"GSP4".to_vec();
         for record in rs {
             let payload = &bytes[record.data.clone()];
-            if record.kind == 0x0384 {
+            if record.kind == record_kind::DOC_HEADER {
                 if payload.len() != 28 || payload[..2] != [4, 0] {
                     return Err("Invalid legacy document version".into());
                 }
                 let mut version = payload.to_vec();
                 version[..2].copy_from_slice(&[5, 0]);
                 put_record(&mut upgraded, record.kind, &version);
-            } else if record.kind == 0x07d0 && payload.len() == 16 {
+            } else if record.kind == record_kind::GOBJ_HEADER && payload.len() == 16 {
                 let code = u16::from_le_bytes(payload[..2].try_into().unwrap());
                 let free = code == 0 && payload[6..12] == [1, 0, 4, 0, 1, 0];
                 let polygon = (code == 8

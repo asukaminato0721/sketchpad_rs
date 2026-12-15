@@ -1,6 +1,7 @@
 //! Native anchored numeric reference macros; cached spelling is presentation data.
 use super::kind::is_point_kind;
 use super::{Kind, Object};
+use sketchpad_format::record_kind;
 
 pub(super) fn decode_referenced_label(
     objects: &[Object],
@@ -107,16 +108,22 @@ pub(super) fn decode_numeric_label(
     if at != group.len() {
         return None;
     }
-    let [(0x07d0, _), (0x07d2, parents), (0x08fc, rich), rest @ ..] = records.as_slice() else {
+    let [
+        (record_kind::GOBJ_HEADER, _),
+        (record_kind::GOBJ_PARENTS, parents),
+        (record_kind::RICH_TEXT, rich),
+        rest @ ..,
+    ] = records.as_slice()
+    else {
         return None;
     };
-    let rest = if let [(0x07d5, label), rest @ ..] = rest {
+    let rest = if let [(record_kind::GOBJ_LABEL, label), rest @ ..] = rest {
         crate::text_records::LabelAux::parse(label).ok()?;
         rest
     } else {
         rest
     };
-    let [(0x07d8, font), tail @ ..] = rest else {
+    let [(record_kind::GOBJ_LABEL_STYLE, font), tail @ ..] = rest else {
         return None;
     };
     if parents.len() != 12 || parents[..4] != 2u32.to_le_bytes() || font.len() != 2 {
@@ -126,12 +133,14 @@ pub(super) fn decode_numeric_label(
     if font >= font_count {
         return None;
     }
-    if !matches!(tail,[(0x07d7,p)] if p.is_empty())
-        && !matches!(tail,[(0x232e,m),(0x07d7,p)] if m.is_empty()&&p.is_empty())
+    if !matches!(tail,[(record_kind::GOBJ_END,p)] if p.is_empty())
+        && !matches!(tail,[(record_kind::GOBJ_AUX_FLAG,m),(record_kind::GOBJ_END,p)] if m.is_empty()&&p.is_empty())
     {
         return None;
     }
-    if rich.len() < 20 || rich[..4] != 0x08fcu32.to_le_bytes() || rich[8..12] != 4u32.to_le_bytes()
+    if rich.len() < 20
+        || rich[..4] != record_kind::RICH_TEXT.to_le_bytes()
+        || rich[8..12] != 4u32.to_le_bytes()
     {
         return None;
     }

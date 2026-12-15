@@ -1,5 +1,6 @@
 use super::{Document, Kind, Object};
 use crate::graph;
+use sketchpad_format::record_kind;
 
 impl Document {
     pub(super) fn arc_length_measurement_group(
@@ -143,12 +144,15 @@ impl Document {
             let mut framed = b"GSP4".to_vec();
             framed.extend_from_slice(&group);
             let entries = super::records::records(&framed)?;
-            if entries.iter().any(|record| record.kind == 0x07d8) {
+            if entries
+                .iter()
+                .any(|record| record.kind == record_kind::GOBJ_LABEL_STYLE)
+            {
                 group = Self::caption_group_with_label(&group, Some(label))?;
             } else {
                 let end = entries
                     .iter()
-                    .find(|record| record.kind == 0x07d7)
+                    .find(|record| record.kind == record_kind::GOBJ_END)
                     .ok_or("Missing graph object terminator")?
                     .start
                     - 4;

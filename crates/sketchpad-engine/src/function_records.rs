@@ -1,5 +1,6 @@
 //! Native arithmetic and built-in function expressions from Sketchpad 5 files.
 
+use sketchpad_format::record_kind;
 // Native music and piecewise functions reach 115 tokens. Keep parsing bounded
 // above that verified range without storing the full allowance in every Kind.
 const MAX_EXPRESSION_WORDS: usize = 256;
@@ -926,7 +927,7 @@ pub fn decode_expression_with_sources(
             != include_bytes!("../../../assets/native_templates/function_plot_identity.gsp")
                 [0x97c..0x97e]
         || &data[18..22] != b"<0>\0"
-        || u32_at(data, 32) != 0x0907
+        || u32_at(data, 32) != record_kind::CALCULATION_PAYLOAD
         || u32_at(data, 36) as usize != data.len() - 32
         || {
             let count_word = u32_at(data, 44);
@@ -1013,10 +1014,12 @@ fn group_expression_payload_start(group: &[u8]) -> Result<usize, String> {
     file.extend_from_slice(group);
     let rs = records(&file)?;
     let mut source_count = 0;
-    for record in rs
-        .iter()
-        .filter(|record| matches!(record.kind, 0x07d2 | 0x07d3))
-    {
+    for record in rs.iter().filter(|record| {
+        matches!(
+            record.kind,
+            record_kind::GOBJ_PARENTS | record_kind::GOBJ_CONSTRAINT
+        )
+    }) {
         let refs = payload(&file, record);
         if refs.len() < 4 || !(refs.len() - 4).is_multiple_of(4) {
             return Err("Invalid function group references".into());
@@ -1029,7 +1032,7 @@ fn group_expression_payload_start(group: &[u8]) -> Result<usize, String> {
     }
     let record = rs
         .into_iter()
-        .find(|record| record.kind == 0x0907)
+        .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
         .ok_or("Function group has no expression")?;
     let payload = payload(&file, &record);
     decode_expression_with_sources(payload, source_count)?;
@@ -1052,7 +1055,7 @@ pub fn set_group_expression_anchor(group: &mut [u8], anchor: (i16, i16)) -> Resu
     file.extend_from_slice(group);
     let Some(bounds) = records(&file)?
         .into_iter()
-        .find(|record| record.kind == 0x08a3)
+        .find(|record| record.kind == record_kind::NUMBER_BOX)
     else {
         return Ok(());
     };
@@ -1075,7 +1078,7 @@ fn group_definition_label(group: &[u8]) -> Result<(usize, crate::text_records::L
     file.extend_from_slice(group);
     let record = records(&file)?
         .into_iter()
-        .find(|record| record.kind == 0x07d5)
+        .find(|record| record.kind == record_kind::GOBJ_LABEL)
         .ok_or("Function group has no name")?;
     let label = crate::text_records::LabelAux::parse(payload(&file, &record))?;
     Ok((record.data.start - 4, label))
@@ -1104,7 +1107,7 @@ fn group_ranges(bytes: &[u8], records: &[Record]) -> Result<Vec<(usize, usize, u
     let mut groups = Vec::new();
     let mut open = None;
     for (index, record) in records.iter().enumerate() {
-        if record.kind == 0x07d0 {
+        if record.kind == record_kind::GOBJ_HEADER {
             if open.is_some() || payload(bytes, record).len() < 2 {
                 return Err("Malformed object group".into());
             }
@@ -1112,7 +1115,7 @@ fn group_ranges(bytes: &[u8], records: &[Record]) -> Result<Vec<(usize, usize, u
                 index,
                 u16::from_le_bytes(payload(bytes, record)[..2].try_into().unwrap()),
             ));
-        } else if record.kind == 0x07d7
+        } else if record.kind == record_kind::GOBJ_END
             && let Some((start, code)) = open.take()
         {
             groups.push((start, index, code));
@@ -1137,7 +1140,7 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
         }
         let refs = records[start + 1..end]
             .iter()
-            .find(|record| record.kind == 0x07d2)
+            .find(|record| record.kind == record_kind::GOBJ_PARENTS)
             .ok_or("Function plot has no dependencies")?;
         let refs = payload(bytes, refs);
         if refs.len() != 12 || u32_at(refs, 0) != 2 {
@@ -1156,7 +1159,7 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
         }
         let expression_record = records[definition_start + 1..definition_end]
             .iter()
-            .find(|record| record.kind == 0x0907)
+            .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
             .ok_or("Function definition has no expression")?;
         let expression = decode_simple_expression(payload(bytes, expression_record))?;
         let &(coordinates_start, _, coordinates_code) = groups
@@ -1167,7 +1170,7 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
         }
         let descriptor = records[start + 1..end]
             .iter()
-            .find(|record| record.kind == 0x0902)
+            .find(|record| record.kind == record_kind::PLOT_RANGE)
             .ok_or("Function plot has no range")?;
         let descriptor = payload(bytes, descriptor);
         let mode = decode_function_plot_mode(descriptor)?;
@@ -1312,7 +1315,7 @@ pub fn encode_parametric_plot_group(
     let mut group = source[start..rs[last].end].to_vec();
     let refs = rs[first + 1..last]
         .iter()
-        .find(|record| record.kind == 0x07d2)
+        .find(|record| record.kind == record_kind::GOBJ_PARENTS)
         .ok_or("Parametric template has no dependencies")?;
     if payload(source, refs).len() != 16 {
         return Err("Invalid parametric template dependencies".into());
@@ -1324,7 +1327,7 @@ pub fn encode_parametric_plot_group(
     }
     let range = rs[first + 1..last]
         .iter()
-        .find(|record| record.kind == 0x0902)
+        .find(|record| record.kind == record_kind::PLOT_RANGE)
         .ok_or("Parametric template has no range")?;
     if payload(source, range).len() != 40 {
         return Err("Invalid parametric template range".into());
@@ -1349,7 +1352,7 @@ pub fn encode_definition_group(expression: &SimpleFunction) -> Result<Vec<u8>, S
     if let SimpleFunction::Arithmetic { .. } = expression {
         let record = rs[first + 1..last]
             .iter()
-            .find(|record| record.kind == 0x0907)
+            .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
             .ok_or("Function template has no expression")?;
         let offset = record.start - rs[first].start;
         let encoded_record = encode_expression_record(payload(source, record), expression)?;
@@ -1393,7 +1396,7 @@ pub fn encode_referenced_definition_group(
     let mut found_expression = false;
     for record in &rs[first..=last] {
         match record.kind {
-            0x07d2 => {
+            record_kind::GOBJ_PARENTS => {
                 let refs = payload(template, record);
                 if refs != [1, 0, 0, 0, 6, 0, 0, 0] || found_refs {
                     return Err("Invalid referenced function template dependencies".into());
@@ -1403,7 +1406,7 @@ pub fn encode_referenced_definition_group(
                 group.extend_from_slice(&0x07d2u32.to_le_bytes());
                 group.extend_from_slice(&references);
             }
-            0x0907 => {
+            record_kind::CALCULATION_PAYLOAD => {
                 if found_expression {
                     return Err("Invalid referenced function template expression".into());
                 }
@@ -1456,7 +1459,7 @@ pub fn encode_derivative_group(
     let mut group = source[start..rs[last].end].to_vec();
     let refs = rs[first + 1..last]
         .iter()
-        .find(|record| record.kind == 0x07d2)
+        .find(|record| record.kind == record_kind::GOBJ_PARENTS)
         .ok_or("Derivative template has no source")?;
     if payload(source, refs).len() != 8 {
         return Err("Invalid derivative template source".into());
@@ -1470,7 +1473,7 @@ pub fn encode_derivative_group(
     group.splice(ref_offset..refs.end - start, replacement);
     let record = rs[first + 1..last]
         .iter()
-        .find(|record| record.kind == 0x0907)
+        .find(|record| record.kind == record_kind::CALCULATION_PAYLOAD)
         .ok_or("Derivative template has no expression")?;
     let record_start = (record.start - start)
         .checked_add_signed(reference_delta)
@@ -1508,7 +1511,7 @@ pub fn encode_plot_group(
     let mut group = source[start..rs[last].end].to_vec();
     let refs = rs[first + 1..last]
         .iter()
-        .find(|record| record.kind == 0x07d2)
+        .find(|record| record.kind == record_kind::GOBJ_PARENTS)
         .ok_or("Function plot template has no dependencies")?;
     let data = payload(source, refs);
     if data.len() != 12 || u32_at(data, 0) != 2 {
@@ -1541,7 +1544,7 @@ pub fn encode_plot_group_with_range(
     bytes.extend_from_slice(&group);
     let range = records(&bytes)?
         .into_iter()
-        .find(|record| record.kind == 0x0902)
+        .find(|record| record.kind == record_kind::PLOT_RANGE)
         .ok_or("Function plot template has no range")?;
     decode_plot_range(payload(&bytes, &range))?;
     bytes[range.data.start..range.data.start + 8].copy_from_slice(&min.to_le_bytes());
@@ -1579,7 +1582,7 @@ pub fn encode_plot_groups(
     let mut plot = source[start..end].to_vec();
     let ref_record = records[groups[7].0 + 1..groups[7].1]
         .iter()
-        .find(|record| record.kind == 0x07d2)
+        .find(|record| record.kind == record_kind::GOBJ_PARENTS)
         .ok_or("Function plot template has no dependencies")?;
     let ref_offset = ref_record.data.start - start;
     plot[ref_offset + 4..ref_offset + 8].copy_from_slice(&definition_id.to_le_bytes());
@@ -1598,14 +1601,14 @@ pub fn encode_minimal_plot_document(expression: SimpleFunction) -> Result<Vec<u8
     let records = records(&bytes)?;
     let page = records
         .iter()
-        .find(|record| record.kind == 0x03e8)
+        .find(|record| record.kind == record_kind::PAGE_START)
         .ok_or("Missing page record")?;
     if payload(&bytes, page).len() < 28 || u32_at(&bytes, page.data.start + 24) != 6 {
         return Err("Function base has unexpected object count".into());
     }
     let link = records
         .iter()
-        .find(|record| record.kind == 0x232d)
+        .find(|record| record.kind == record_kind::MARKED_COORD_SYSTEM)
         .ok_or("Missing coordinate-system page link")?;
     if payload(&bytes, link) != 6u32.to_le_bytes() {
         return Err("Function base has unexpected coordinate system".into());

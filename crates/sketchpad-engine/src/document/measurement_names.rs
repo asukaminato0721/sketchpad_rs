@@ -3,6 +3,7 @@
 use super::parameter_names::measurement_name_counter;
 use super::referenced_text::ReferenceRole;
 use super::{Document, Kind};
+use sketchpad_format::record_kind;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Document {
@@ -176,10 +177,10 @@ impl Document {
         let mut original = prepared.original.to_vec();
         let mut page = None;
         for record in super::embedded_tools::document_records(&entries) {
-            if record.kind == 0x03e8 {
+            if record.kind == record_kind::PAGE_START {
                 page = Some(page.map_or(0, |p| p + 1));
             }
-            if record.kind == 0x0967
+            if record.kind == record_kind::MEASUREMENT_COUNTER
                 && let Some((page, next)) = page.and_then(|p| counters.get(&p).map(|&n| (p, n)))
             {
                 let counter = measurement_name_counter(&original, page)

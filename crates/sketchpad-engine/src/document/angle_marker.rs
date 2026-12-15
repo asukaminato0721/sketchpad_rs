@@ -1,5 +1,6 @@
 //! Presentation geometry for native three-point angle marks.
 use super::{Document, Kind, Point};
+use sketchpad_format::record_kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AngleMarkerStyle {
@@ -119,7 +120,7 @@ impl Document {
         let mut objects = self.objects.iter().filter(|o| !o.deleted);
         let mut current: Option<(AngleMarkerStyle, Option<u16>)> = None;
         for record in super::embedded_tools::document_records(&rs) {
-            if record.kind == 0x07d0 {
+            if record.kind == record_kind::GOBJ_HEADER {
                 current = objects.next().and_then(|o| {
                     let style = o.angle_marker_style?;
                     let count = match o.kind {
@@ -132,7 +133,7 @@ impl Document {
                     bytes[record.data.start + 16..record.data.start + 18]
                         .copy_from_slice(&style.opacity.to_le_bytes());
                 }
-            } else if record.kind == 0x090e {
+            } else if record.kind == record_kind::ANGLE_MARKER {
                 if let Some((style, count)) = current {
                     if let Some(count) = count {
                         bytes[record.data.start..record.data.start + 2]
@@ -141,7 +142,7 @@ impl Document {
                     bytes[record.data.start + 2..record.data.start + 4]
                         .copy_from_slice(&u16::from(style.arrow).to_le_bytes());
                 }
-            } else if record.kind == 0x07d7 {
+            } else if record.kind == record_kind::GOBJ_END {
                 current = None;
             }
         }

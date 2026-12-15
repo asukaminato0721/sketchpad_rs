@@ -5,6 +5,7 @@ use super::transform_model::{
     ElementType, NativeLiteralRole, NativeTransformFlavor, TransformDefinition,
 };
 use crate::text_records::LabelAux;
+use sketchpad_format::record_kind;
 
 pub(super) struct PolygonWire {
     pub vertex_count: usize,
@@ -101,7 +102,7 @@ pub(super) fn encode_group(
         crate::style_records::set_visual_style(&mut h, style)?;
     }
     let mut group = Vec::new();
-    put_record(&mut group, 0x07d0, &h);
+    put_record(&mut group, record_kind::GOBJ_HEADER, &h);
     let references = definition.native_references();
     let mut payload = (references.len() as u32).to_le_bytes().to_vec();
     for reference in references {
@@ -111,14 +112,14 @@ pub(super) fn encode_group(
                 .to_le_bytes(),
         );
     }
-    put_record(&mut group, 0x07d2, &payload);
+    put_record(&mut group, record_kind::GOBJ_PARENTS, &payload);
     if let Some(payload) = literal_payload(definition)? {
-        put_record(&mut group, 0x07d3, &payload);
+        put_record(&mut group, record_kind::GOBJ_CONSTRAINT, &payload);
     }
     if let Some(label) = presentation.label {
         group.extend_from_slice(&crate::text_records::encode_point_label_records(label));
     }
-    put_record(&mut group, 0x07d7, &[]);
+    put_record(&mut group, record_kind::GOBJ_END, &[]);
     Ok(group)
 }
 
@@ -287,7 +288,11 @@ mod tests {
         let records = super::super::records::records(&document).unwrap();
         assert_eq!(
             records.iter().map(|record| record.kind).collect::<Vec<_>>(),
-            vec![0x07d0, 0x07d2, 0x07d7]
+            vec![
+                record_kind::GOBJ_HEADER,
+                record_kind::GOBJ_PARENTS,
+                record_kind::GOBJ_END
+            ]
         );
         let header = &document[records[0].data.clone()];
         assert_eq!(&header[..3], &[16, 0, 1]);

@@ -1,5 +1,6 @@
 //! Graph > Plot Value on Axis/Path records for numeric values on axes and segments.
 
+use sketchpad_format::record_kind;
 const TEMPLATE: &[u8; 64] = include_bytes!("../../../assets/graph_plot_value_axis_group.bin");
 const LITERAL_TEMPLATE: &[u8; 80] =
     include_bytes!("../../../assets/graph_plot_value_literal_group.bin");
@@ -12,11 +13,11 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 pub fn decode_group(group: &[u8]) -> Result<[u32; 2], String> {
     if group.len() < 64
         || word(group, 0) != 28
-        || word(group, 4) != 0x07d0
+        || word(group, 4) != record_kind::GOBJ_HEADER
         || word(group, 8) & 0xffff != 95
         || word(group, 8) >> 16 > 4
         || word(group, 36) != 12
-        || word(group, 40) != 0x07d2
+        || word(group, 40) != record_kind::GOBJ_PARENTS
         || word(group, 44) != 2
     {
         return Err("Unsupported Plot Value on Axis group".into());
@@ -24,7 +25,7 @@ pub fn decode_group(group: &[u8]) -> Result<[u32; 2], String> {
     // Native calculation-driven path points can carry a point label and its
     // caption font after the references. These are presentation, not sources.
     let mut end = 56;
-    if word(group, end + 4) == 0x07d5 {
+    if word(group, end + 4) == record_kind::GOBJ_LABEL {
         let len = word(group, end) as usize;
         let data = end
             .checked_add(8)
@@ -38,17 +39,22 @@ pub fn decode_group(group: &[u8]) -> Result<[u32; 2], String> {
         end += 8 + len + len % 2;
         if group.get(end..end + 10).is_none()
             || word(group, end) != 2
-            || word(group, end + 4) != 0x07d8
+            || word(group, end + 4) != record_kind::GOBJ_LABEL_STYLE
         {
             return Err("Missing Plot Value point label font".into());
         }
         end += 10;
     }
-    if group.get(end..end + 8).is_some() && word(group, end) == 0 && word(group, end + 4) == 0x232e
+    if group.get(end..end + 8).is_some()
+        && word(group, end) == 0
+        && word(group, end + 4) == record_kind::GOBJ_AUX_FLAG
     {
         end += 8;
     }
-    if group.len() != end + 8 || word(group, end) != 0 || word(group, end + 4) != 0x07d7 {
+    if group.len() != end + 8
+        || word(group, end) != 0
+        || word(group, end + 4) != record_kind::GOBJ_END
+    {
         return Err("Unsupported Plot Value on Axis suffix".into());
     }
     let refs = [word(group, 48), word(group, 52)];
@@ -70,14 +76,14 @@ pub fn encode_group(references: [u32; 2]) -> Result<Vec<u8>, String> {
 pub fn decode_literal_group(group: &[u8]) -> Result<(u32, f64), String> {
     if group.len() < 80
         || word(group, 0) != 28
-        || word(group, 4) != 0x07d0
+        || word(group, 4) != record_kind::GOBJ_HEADER
         || word(group, 8) & 0xffff != 123
         || word(group, 8) >> 16 > 4
         || word(group, 36) != 8
-        || word(group, 40) != 0x07d2
+        || word(group, 40) != record_kind::GOBJ_PARENTS
         || word(group, 44) != 1
         || word(group, 52) != 12
-        || word(group, 56) != 0x07d3
+        || word(group, 56) != record_kind::GOBJ_CONSTRAINT
         || word(group, 60) != 123
     {
         return Err("Unsupported literal Plot Value on Axis group".into());
@@ -85,7 +91,7 @@ pub fn decode_literal_group(group: &[u8]) -> Result<(u32, f64), String> {
     // Native labeled literal points place their label and font after the
     // literal constraint, immediately before the terminator.
     let mut end = 72;
-    if word(group, end + 4) == 0x07d5 {
+    if word(group, end + 4) == record_kind::GOBJ_LABEL {
         let len = word(group, end) as usize;
         let data = end
             .checked_add(8)
@@ -99,17 +105,22 @@ pub fn decode_literal_group(group: &[u8]) -> Result<(u32, f64), String> {
         end += 8 + len + len % 2;
         if group.get(end..end + 10).is_none()
             || word(group, end) != 2
-            || word(group, end + 4) != 0x07d8
+            || word(group, end + 4) != record_kind::GOBJ_LABEL_STYLE
         {
             return Err("Missing literal Plot Value point label font".into());
         }
         end += 10;
     }
-    if group.get(end..end + 8).is_some() && word(group, end) == 0 && word(group, end + 4) == 0x232e
+    if group.get(end..end + 8).is_some()
+        && word(group, end) == 0
+        && word(group, end + 4) == record_kind::GOBJ_AUX_FLAG
     {
         end += 8;
     }
-    if group.len() != end + 8 || word(group, end) != 0 || word(group, end + 4) != 0x07d7 {
+    if group.len() != end + 8
+        || word(group, end) != 0
+        || word(group, end + 4) != record_kind::GOBJ_END
+    {
         return Err("Unsupported literal Plot Value on Axis suffix".into());
     }
     let axis = word(group, 48);

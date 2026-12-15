@@ -7,6 +7,7 @@ use crate::text_object::TextRect;
 use crate::text_records::LabelAux;
 use crate::text_style_records::FontState;
 use crate::{text_object, text_style_records};
+use sketchpad_format::record_kind;
 
 fn can_create_geometry_label(kind: &Kind) -> bool {
     matches!(
@@ -143,15 +144,19 @@ impl Document {
         }
         let header = object.header_offset?;
         let rs = records(&self.original).ok()?;
-        let start = rs
-            .iter()
-            .position(|record| record.kind == 0x07d0 && record.data.start == header)?;
+        let start = rs.iter().position(|record| {
+            record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+        })?;
         let group = rs[start + 1..]
             .iter()
-            .take_while(|record| record.kind != 0x07d7)
+            .take_while(|record| record.kind != record_kind::GOBJ_END)
             .collect::<Vec<_>>();
-        let rich = group.iter().find(|record| record.kind == 0x08fc)?;
-        let bbox = group.iter().find(|record| record.kind == 0x0898)?;
+        let rich = group
+            .iter()
+            .find(|record| record.kind == record_kind::RICH_TEXT)?;
+        let bbox = group
+            .iter()
+            .find(|record| record.kind == record_kind::TEXT_RECT)?;
         let template = text_object::RichTextTemplate::from_parts(
             &self.original[rich.data.clone()],
             &self.original[bbox.data.clone()],
@@ -213,20 +218,27 @@ impl Document {
         }
         let style = if let Some(header) = object.header_offset {
             let rs = records(&self.original).ok()?;
-            let start = rs
-                .iter()
-                .position(|record| record.kind == 0x07d0 && record.data.start == header)?;
+            let start = rs.iter().position(|record| {
+                record.kind == record_kind::GOBJ_HEADER && record.data.start == header
+            })?;
             let group = rs[start + 1..]
                 .iter()
-                .take_while(|record| record.kind != 0x07d7);
-            let record = group
-                .clone()
-                .find(|record| record.kind == 0x07d8 && record.data.len() == 2);
+                .take_while(|record| record.kind != record_kind::GOBJ_END);
+            let record = group.clone().find(|record| {
+                record.kind == record_kind::GOBJ_LABEL_STYLE && record.data.len() == 2
+            });
             if record.is_none()
                 && object.label.is_none()
-                && !group
-                    .clone()
-                    .any(|record| matches!(record.kind, 0x08fc | 0x07d5 | 0x0903 | 0x0907 | 0x090d))
+                && !group.clone().any(|record| {
+                    matches!(
+                        record.kind,
+                        record_kind::RICH_TEXT
+                            | record_kind::GOBJ_LABEL
+                            | record_kind::AXIS_FORMAT
+                            | record_kind::CALCULATION_PAYLOAD
+                            | record_kind::TABLE_LAYOUT
+                    )
+                })
             {
                 return None;
             }
@@ -243,12 +255,12 @@ impl Document {
         };
         let entries = records(&self.original).ok()?;
         let style_record = document_records(&entries)
-            .filter(|r| r.kind == 0x04b3)
+            .filter(|r| r.kind == record_kind::TEXT_STYLE)
             .nth(style)?;
         let payload = &self.original[style_record.data.clone()];
         let family_index = u16::from_le_bytes(payload.get(..2)?.try_into().ok()?) as usize;
         let family_record = document_records(&entries)
-            .filter(|r| r.kind == 0x04b1)
+            .filter(|r| r.kind == record_kind::FONT_FAMILY)
             .nth(family_index)?;
         text_style_records::decode_font_payloads(
             payload,
@@ -259,7 +271,7 @@ impl Document {
     pub fn text_font_families(&self) -> Option<Vec<String>> {
         let entries = records(&self.original).ok()?;
         let mut families = document_records(&entries)
-            .filter(|r| r.kind == 0x04b1)
+            .filter(|r| r.kind == record_kind::FONT_FAMILY)
             .map(|r| text_style_records::decode_font_family_payload(&self.original[r.data.clone()]))
             .collect::<Result<Vec<_>, _>>()
             .ok()?;

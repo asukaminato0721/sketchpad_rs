@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn native_page_links_import_with_destinations_and_preserve_file() {
@@ -177,13 +178,13 @@ fn multi_page_hide_show_state_saves_without_changing_other_pages() {
         let saved_records = records(&saved).unwrap();
         let original_page_2 = original_records
             .iter()
-            .filter(|record| record.kind == 0x3e8)
+            .filter(|record| record.kind == record_kind::PAGE_START)
             .nth(1)
             .unwrap()
             .start;
         let saved_page_2 = saved_records
             .iter()
-            .filter(|record| record.kind == 0x3e8)
+            .filter(|record| record.kind == record_kind::PAGE_START)
             .nth(1)
             .unwrap()
             .start;

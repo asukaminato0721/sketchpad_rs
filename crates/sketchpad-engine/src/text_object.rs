@@ -4,6 +4,7 @@
 //! `<T`, and as the 0x08fc markup byte count. The 0x08fc inner size is rounded
 //! to two bytes; its record payload is rounded to four bytes.
 
+use sketchpad_format::record_kind;
 const OBJECT_HEADER: [u8; 28] = [
     0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 33, 1, 0, 0, 0, 0, 255, 255, 57, 32, 193, 189, 240, 255, 0, 0,
     0, 0,
@@ -167,11 +168,11 @@ impl RichTextTemplate {
         }
         let (rich, bbox) = self.encode_parts(text, rect)?;
         let mut group = Vec::new();
-        append_record(&mut group, 0x07d0, &OBJECT_HEADER)?;
-        append_record(&mut group, 0x08fc, &rich)?;
-        append_record(&mut group, 0x07d8, &[0, 0])?;
-        append_record(&mut group, 0x0898, &bbox)?;
-        append_record(&mut group, 0x07d7, &[])?;
+        append_record(&mut group, record_kind::GOBJ_HEADER, &OBJECT_HEADER)?;
+        append_record(&mut group, record_kind::RICH_TEXT, &rich)?;
+        append_record(&mut group, record_kind::GOBJ_LABEL_STYLE, &[0, 0])?;
+        append_record(&mut group, record_kind::TEXT_RECT, &bbox)?;
+        append_record(&mut group, record_kind::GOBJ_END, &[])?;
         Ok(group)
     }
 }
@@ -651,7 +652,7 @@ pub(crate) fn decode_rich_text_with_legacy_gbk(
     force_legacy_gbk: bool,
 ) -> Result<(String, TextRect, Vec<Vec<RichTextRun>>), String> {
     if rich.len() < 20
-        || u32::from_le_bytes(rich[..4].try_into().unwrap()) != 0x08fc
+        || u32::from_le_bytes(rich[..4].try_into().unwrap()) != record_kind::RICH_TEXT
         || u32::from_le_bytes(rich[8..12].try_into().unwrap()) != 4
         || bbox.len() != 8
     {
@@ -817,11 +818,11 @@ pub fn encode_plain_text_group(text: &str, rect: TextRect) -> Result<Vec<u8>, St
     }
 
     let mut group = Vec::new();
-    append_record(&mut group, 0x07d0, &OBJECT_HEADER)?;
-    append_record(&mut group, 0x08fc, &rich)?;
-    append_record(&mut group, 0x07d8, &[0, 0])?;
-    append_record(&mut group, 0x0898, &bbox)?;
-    append_record(&mut group, 0x07d7, &[])?;
+    append_record(&mut group, record_kind::GOBJ_HEADER, &OBJECT_HEADER)?;
+    append_record(&mut group, record_kind::RICH_TEXT, &rich)?;
+    append_record(&mut group, record_kind::GOBJ_LABEL_STYLE, &[0, 0])?;
+    append_record(&mut group, record_kind::TEXT_RECT, &bbox)?;
+    append_record(&mut group, record_kind::GOBJ_END, &[])?;
     Ok(group)
 }
 
@@ -899,15 +900,15 @@ pub fn add_to_blank_document(blank: &[u8], text: &str, rect: TextRect) -> Result
             return Err("Truncated record payload".into());
         }
         match kind {
-            0x03e8 => {
+            record_kind::PAGE_START => {
                 if len < 28 {
                     return Err("Page header is too short".into());
                 }
                 page_count += 1;
                 page_count_offset = Some(at + 8 + 24);
             }
-            0x07d0 => return Err("Document is not blank".into()),
-            0x03e9 => trailer_offset = Some(at),
+            record_kind::GOBJ_HEADER => return Err("Document is not blank".into()),
+            record_kind::PAGE_END => trailer_offset = Some(at),
             _ => {}
         }
         at = end;
@@ -953,8 +954,8 @@ mod tests {
             let kind = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
             let payload = &bytes[at + 8..at + 8 + len];
             match kind {
-                0x08fc => rich = Some(payload),
-                0x0898 => bbox = Some(payload),
+                record_kind::RICH_TEXT => rich = Some(payload),
+                record_kind::TEXT_RECT => bbox = Some(payload),
                 _ => {}
             }
             at += 8 + len + len % 2;

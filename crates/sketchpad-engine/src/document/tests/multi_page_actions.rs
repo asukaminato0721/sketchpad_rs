@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn multi_page_points_and_link_append_with_page_local_references() {
@@ -66,7 +67,7 @@ fn multi_page_hide_show_buttons_append_with_page_local_targets() {
         let references = records(bytes)
             .unwrap()
             .into_iter()
-            .rfind(|record| record.kind == 0x07d2)
+            .rfind(|record| record.kind == record_kind::GOBJ_PARENTS)
             .unwrap();
         bytes[references.data]
             .chunks_exact(4)
@@ -192,7 +193,7 @@ fn multi_page_presentation_buttons_use_page_local_actions() {
     let references = records(&bytes)
         .unwrap()
         .into_iter()
-        .rfind(|record| record.kind == 0x07d2)
+        .rfind(|record| record.kind == record_kind::GOBJ_PARENTS)
         .unwrap();
     let refs = bytes[references.data]
         .chunks_exact(4)
@@ -229,7 +230,7 @@ fn multi_page_presentation_buttons_use_page_local_actions() {
     let action = records(&configured_bytes)
         .unwrap()
         .into_iter()
-        .rfind(|record| record.kind == 0x0906)
+        .rfind(|record| record.kind == record_kind::ACTION_PAYLOAD)
         .unwrap();
     configured_bytes[action.data.start + 18..action.data.start + 20]
         .copy_from_slice(&1u16.to_le_bytes());
@@ -404,7 +405,7 @@ fn multi_page_animation_buttons_append_with_page_local_targets() {
         let references = records(bytes)
             .unwrap()
             .into_iter()
-            .rfind(|record| record.kind == 0x07d2)
+            .rfind(|record| record.kind == record_kind::GOBJ_PARENTS)
             .unwrap();
         bytes[references.data]
             .chunks_exact(4)
@@ -486,7 +487,7 @@ fn multi_page_movement_buttons_append_with_page_local_points() {
         let references = records(bytes)
             .unwrap()
             .into_iter()
-            .rfind(|record| record.kind == 0x07d2)
+            .rfind(|record| record.kind == record_kind::GOBJ_PARENTS)
             .unwrap();
         bytes[references.data]
             .chunks_exact(4)
@@ -562,7 +563,7 @@ fn multi_page_scroll_buttons_append_with_page_local_points() {
         let references = records(bytes)
             .unwrap()
             .into_iter()
-            .rfind(|record| record.kind == 0x07d2)
+            .rfind(|record| record.kind == record_kind::GOBJ_PARENTS)
             .unwrap();
         assert_eq!(&bytes[references.data], &[1, 0, 0, 0, 1, 0, 0, 0]);
     }

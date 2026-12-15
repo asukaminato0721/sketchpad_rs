@@ -4,6 +4,7 @@
 //! one object's auxiliary records, so it can be used without duplicating that
 //! parser or changing how unknown records are preserved.
 
+use sketchpad_format::record_kind;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphPoint {
     pub x: f64,
@@ -174,7 +175,10 @@ fn u32_le(bytes: &[u8]) -> Option<u32> {
 }
 
 fn fixed_step(records: &[(u32, &[u8])], code: u16) -> Option<f64> {
-    let payload = records.iter().find(|(kind, _)| *kind == 0x07d3)?.1;
+    let payload = records
+        .iter()
+        .find(|(kind, _)| *kind == record_kind::GOBJ_CONSTRAINT)?
+        .1;
     if payload.len() != 12 || u32_le(&payload[..4])? != u32::from(code) {
         return None;
     }
@@ -205,7 +209,10 @@ pub fn decode_graph_object(
             step: fixed_step(records, code)?,
         }),
         (58, [start, end]) => {
-            let payload = records.iter().find(|(kind, _)| *kind == 0x0905)?.1;
+            let payload = records
+                .iter()
+                .find(|(kind, _)| *kind == record_kind::GRAPH_UNIT)?
+                .1;
             let axis = u32_le(payload)?;
             matches!(axis, 0 | 1 | 0x1_0000 | 0x1_0001).then_some(GraphObject::Axis {
                 start: *start,
@@ -214,7 +221,10 @@ pub fn decode_graph_object(
             })
         }
         (60, [circle]) => {
-            let payload = records.iter().find(|(kind, _)| *kind == 0x0905)?.1;
+            let payload = records
+                .iter()
+                .find(|(kind, _)| *kind == record_kind::GRAPH_UNIT)?
+                .1;
             let axis = u32_le(payload)?;
             matches!(axis, 0 | 1 | 0x1_0000 | 0x1_0001).then_some(GraphObject::CircleAxis {
                 circle: *circle,
@@ -222,7 +232,10 @@ pub fn decode_graph_object(
             })
         }
         (59, [origin, distance]) => {
-            let payload = records.iter().find(|(kind, _)| *kind == 0x0905)?.1;
+            let payload = records
+                .iter()
+                .find(|(kind, _)| *kind == record_kind::GRAPH_UNIT)?
+                .1;
             let axis = u32_le(payload)?;
             matches!(axis, 0 | 1 | 0x1_0000 | 0x1_0001).then_some(GraphObject::DistanceAxis {
                 origin: *origin,
@@ -236,7 +249,10 @@ pub fn decode_graph_object(
             independent: code == 57,
         }),
         (61, [x_axis, y_axis]) => {
-            let payload = records.iter().find(|(kind, _)| *kind == 0x0904)?.1;
+            let payload = records
+                .iter()
+                .find(|(kind, _)| *kind == record_kind::GRID_STYLE)?
+                .1;
             (payload.len() == 8
                 && GridForm::from_code(payload[0]).is_some()
                 && payload[1] == 0
@@ -250,8 +266,14 @@ pub fn decode_graph_object(
                 })
         }
         (87, [line, coordinates]) => {
-            let format = records.iter().find(|(kind, _)| *kind == 0x0903)?.1;
-            let style = records.iter().find(|(kind, _)| *kind == 0x07d8)?.1;
+            let format = records
+                .iter()
+                .find(|(kind, _)| *kind == record_kind::AXIS_FORMAT)?
+                .1;
+            let style = records
+                .iter()
+                .find(|(kind, _)| *kind == record_kind::GOBJ_LABEL_STYLE)?
+                .1;
             let sample =
                 &include_bytes!("../../../assets/graph_slope_measurement_group.bin")[64..96];
             // Sketchpad rewrites this style index from 2 to 1 after a drag.
@@ -298,7 +320,7 @@ pub fn coordinate_system_groups(first_id: usize, origin: GraphPoint) -> Result<V
         if end > groups.len() {
             return Err("Invalid graph template length".into());
         }
-        if kind == 0x07d2 {
+        if kind == record_kind::GOBJ_PARENTS {
             let count =
                 u32_le(&groups[payload..payload + 4]).ok_or("Invalid graph references")? as usize;
             if length != 4 + count * 4 {
@@ -341,7 +363,7 @@ pub fn coordinate_system_groups_at_point(
         if end > groups.len() {
             return Err("Invalid graph template length".into());
         }
-        if kind == 0x07d2 {
+        if kind == record_kind::GOBJ_PARENTS {
             let count =
                 u32_le(&groups[payload..payload + 4]).ok_or("Invalid graph references")? as usize;
             if length != 4 + count * 4 {
@@ -374,7 +396,7 @@ pub fn unit_circle_groups(first_id: usize, circle_id: usize) -> Result<Vec<u8>, 
     for (start, code, count) in [(0, 60, 1), (116, 60, 1), (232, 61, 2)] {
         if u32_le(&groups[start + 8..start + 12]) != Some(code)
             || u32_le(&groups[start + 36..start + 40]) != Some(4 * (count + 1))
-            || u32_le(&groups[start + 40..start + 44]) != Some(0x07d2)
+            || u32_le(&groups[start + 40..start + 44]) != Some(record_kind::GOBJ_PARENTS)
             || u32_le(&groups[start + 44..start + 48]) != Some(count)
         {
             return Err("Invalid unit-circle template references".into());
@@ -473,7 +495,7 @@ pub fn distance_coordinate_groups(
                 if end > group.len() {
                     return Err("Invalid graph record length".into());
                 }
-                if kind == 0x07d2 {
+                if kind == record_kind::GOBJ_PARENTS {
                     if length != 4 + 4 * refs.len()
                         || u32_le(&group[payload..payload + 4]) != Some(refs.len() as u32)
                     {
@@ -513,7 +535,7 @@ pub fn set_coordinate_system_style(
         if end > group.len() {
             return Err("Invalid graph record length".into());
         }
-        if kind == 0x0904 {
+        if kind == record_kind::GRID_STYLE {
             if length != 8
                 || GridForm::from_code(group[payload]).is_none()
                 || group[payload + 1] != 0
@@ -551,7 +573,10 @@ pub fn set_distance_vertical_unit_form(
 ) -> Result<(), String> {
     let code: u16 = if independent { 57 } else { 56 };
     set_vertical_unit_code(group, code, step)?;
-    if group.len() < 36 || u32_le(&group[..4]) != Some(28) || u32_le(&group[4..8]) != Some(0x07d0) {
+    if group.len() < 36
+        || u32_le(&group[..4]) != Some(28)
+        || u32_le(&group[4..8]) != Some(record_kind::GOBJ_HEADER)
+    {
         return Err("Invalid defining-distance unit header".into());
     }
     if independent {
@@ -577,13 +602,13 @@ fn set_vertical_unit_code(group: &mut [u8], code: u16, step: f64) -> Result<(), 
         if end > group.len() {
             return Err("Invalid graph record length".into());
         }
-        if kind == 0x07d0 {
+        if kind == record_kind::GOBJ_HEADER {
             if length != 28 {
                 return Err("Invalid vertical unit header".into());
             }
             group[payload..payload + 2].copy_from_slice(&code.to_le_bytes());
             header = true;
-        } else if kind == 0x07d3 {
+        } else if kind == record_kind::GOBJ_CONSTRAINT {
             if length != 12 {
                 return Err("Invalid vertical unit constraint".into());
             }
@@ -611,7 +636,7 @@ pub fn set_axis_format(group: &mut [u8], axis: u32) -> Result<(), String> {
         if end > group.len() {
             return Err("Invalid graph record length".into());
         }
-        if kind == 0x0905 {
+        if kind == record_kind::GRAPH_UNIT {
             if length != 4 {
                 return Err("Unsupported axis format".into());
             }
@@ -651,20 +676,20 @@ mod tests {
             let len = u32_le(&bytes[offset..offset + 4]).unwrap() as usize;
             let kind = u32_le(&bytes[offset + 4..offset + 8]).unwrap();
             let payload = &bytes[offset + 8..offset + 8 + len];
-            if kind == 0x07d0 {
+            if kind == record_kind::GOBJ_HEADER {
                 groups.push((
                     u16::from_le_bytes(payload[..2].try_into().unwrap()),
                     vec![],
                     vec![],
                 ));
             } else if let Some((_, refs, records)) = groups.last_mut() {
-                if kind == 0x07d2 {
+                if kind == record_kind::GOBJ_PARENTS {
                     let count = u32_le(&payload[..4]).unwrap() as usize;
                     *refs = (0..count)
                         .map(|i| u32_le(&payload[4 + 4 * i..8 + 4 * i]).unwrap() as usize)
                         .collect();
                 }
-                if kind != 0x07d7 {
+                if kind != record_kind::GOBJ_END {
                     records.push((kind, payload.to_vec()));
                 }
             }
@@ -852,7 +877,7 @@ mod tests {
             loop {
                 let length = u32_le(&bytes[offset..offset + 4]).unwrap() as usize;
                 let kind = u32_le(&bytes[offset + 4..offset + 8]).unwrap();
-                if kind == 0x03e8 {
+                if kind == record_kind::PAGE_START {
                     return &bytes[offset + 8..offset + 8 + length];
                 }
                 offset += 8 + length + length % 2;

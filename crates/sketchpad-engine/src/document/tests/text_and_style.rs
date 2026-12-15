@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn combined_caption_components_stay_suppressed_and_keep_live_math() {
@@ -530,11 +531,13 @@ fn geometric_labels_keep_native_placement_parameters() {
         .unwrap();
     let start = records
         .iter()
-        .position(|record| record.kind == 0x07d0 && record.data.start == header_offset)
+        .position(|record| {
+            record.kind == record_kind::GOBJ_HEADER && record.data.start == header_offset
+        })
         .unwrap();
     let constraint = records[start..]
         .iter()
-        .find(|record| record.kind == 0x07d3)
+        .find(|record| record.kind == record_kind::GOBJ_CONSTRAINT)
         .unwrap();
     assert_eq!(u32_at(&encoded, constraint.data.start + 20), 2);
     assert_eq!(u32_at(&encoded, constraint.data.start + 40), 2);
@@ -704,7 +707,11 @@ fn styled_text_imports_and_edits_without_changing_other_runs() {
     assert!(
         matches!(&reopened.objects[0].kind, Kind::PlainText { text, .. } if text == "Greetings")
     );
-    for kind in [0x04b1, 0x04b3, 0x273c] {
+    for kind in [
+        record_kind::FONT_FAMILY,
+        record_kind::TEXT_STYLE,
+        record_kind::DEFAULT_TEXT_STYLE,
+    ] {
         let payloads = |bytes: &[u8]| {
             records(bytes)
                 .unwrap()

@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn animation_button_variants_import_and_preserve_settings() {
@@ -275,7 +276,8 @@ fn three_point_animation_button_imports_edits_and_copies() {
             records(bytes)
                 .unwrap()
                 .iter()
-                .any(|record| record.kind == 0x07d3 && record.data.len() == 100)
+                .any(|record| record.kind == record_kind::GOBJ_CONSTRAINT
+                    && record.data.len() == 100)
         );
         assert_eq!(document.encode().unwrap(), bytes);
     }

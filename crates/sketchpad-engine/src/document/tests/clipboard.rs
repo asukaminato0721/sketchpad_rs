@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn copy_segment_includes_parents_but_not_children_like_original() {
@@ -460,7 +461,7 @@ fn paste_refusal_leaves_unsupported_document_unchanged() {
     let header = records(&bytes)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x07d0)
+        .find(|record| record.kind == record_kind::GOBJ_HEADER)
         .unwrap();
     bytes[header.data.start..header.data.start + 2].copy_from_slice(&0x7fffu16.to_le_bytes());
     let mut dest = Document::from_bytes(&bytes, None).unwrap();

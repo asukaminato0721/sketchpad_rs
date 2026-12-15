@@ -5,12 +5,13 @@
 //! reference. The tail after the byte-counted name is deliberately opaque:
 //! original files contain nonzero bytes there, so rewriting it is unsafe.
 
+use sketchpad_format::record_kind;
 use std::borrow::Cow;
 
-pub const LABEL_AUX_KIND: u32 = 0x07d5;
-pub const OBJECT_AUX_KIND: u32 = 0x07d8;
-pub const RICH_TEXT_KIND: u32 = 0x08fc;
-pub const TEXT_BOX_KIND: u32 = 0x0898;
+pub const LABEL_AUX_KIND: u32 = record_kind::GOBJ_LABEL;
+pub const OBJECT_AUX_KIND: u32 = record_kind::GOBJ_LABEL_STYLE;
+pub const RICH_TEXT_KIND: u32 = record_kind::RICH_TEXT;
+pub const TEXT_BOX_KIND: u32 = record_kind::TEXT_RECT;
 
 /// Converts Sketchpad's saved numeric-index notation to its displayed form.
 /// The stored name stays unchanged so a save preserves the native spelling.

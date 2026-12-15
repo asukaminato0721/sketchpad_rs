@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn invalid_ref() {
@@ -96,8 +97,14 @@ fn pages_and_selection_metadata() {
     segment.add(Kind::Free(Point { x: 1., y: 2. }));
     let bytes = segment.encode().unwrap();
     let rs = records(&bytes).unwrap();
-    let last_group = rs.iter().rposition(|r| r.kind == 0x7d7).unwrap();
-    let selected = rs.iter().position(|r| r.kind == 0x2328).unwrap();
+    let last_group = rs
+        .iter()
+        .rposition(|r| r.kind == record_kind::GOBJ_END)
+        .unwrap();
+    let selected = rs
+        .iter()
+        .position(|r| r.kind == record_kind::LAST_MOVED_OBJECT)
+        .unwrap();
     assert!(last_group < selected);
     assert_eq!(Document::from_bytes(&bytes, None).unwrap().objects.len(), 4);
 }
@@ -201,7 +208,7 @@ fn unknown_page_record_blocks_structural_save() {
     let trailer = records(&bytes)
         .unwrap()
         .iter()
-        .find(|record| record.kind == 0x3e9)
+        .find(|record| record.kind == record_kind::PAGE_END)
         .unwrap()
         .start;
     let mut unknown = Vec::new();
@@ -223,7 +230,7 @@ fn forward_reference_is_preserved_without_evaluation() {
     let references = records(&bytes)
         .unwrap()
         .into_iter()
-        .find(|record| record.kind == 0x7d2)
+        .find(|record| record.kind == record_kind::GOBJ_PARENTS)
         .unwrap();
     bytes[references.data.start + 8..references.data.start + 12]
         .copy_from_slice(&3_u32.to_le_bytes());

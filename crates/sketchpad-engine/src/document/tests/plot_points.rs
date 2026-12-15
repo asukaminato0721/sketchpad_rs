@@ -1,4 +1,5 @@
 use super::*;
+use sketchpad_format::record_kind;
 
 #[test]
 fn plotted_points_open_move_and_reopen() {
@@ -47,8 +48,17 @@ fn plotted_points_open_move_and_reopen() {
 fn new_plotted_points_save_and_reopen() {
     fn last_object_group(bytes: &[u8]) -> &[u8] {
         let entries = records(bytes).unwrap();
-        let start = entries.iter().rfind(|r| r.kind == 0x07d0).unwrap().start;
-        let end = entries.iter().rfind(|r| r.kind == 0x07d7).unwrap().data.end;
+        let start = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_HEADER)
+            .unwrap()
+            .start;
+        let end = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_END)
+            .unwrap()
+            .data
+            .end;
         &bytes[start..end]
     }
     for (mode, rows) in [
@@ -122,8 +132,17 @@ fn named_parameter_table_plot_matches_original_point_group() {
     let saved = doc.encode().unwrap();
     let last = |bytes: &[u8]| {
         let entries = records(bytes).unwrap();
-        let start = entries.iter().rfind(|r| r.kind == 0x07d0).unwrap().start;
-        let end = entries.iter().rfind(|r| r.kind == 0x07d7).unwrap().data.end;
+        let start = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_HEADER)
+            .unwrap()
+            .start;
+        let end = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_END)
+            .unwrap()
+            .data
+            .end;
         bytes[start..end].to_vec()
     };
     assert_eq!(last(&saved), last(original));
@@ -163,8 +182,17 @@ fn custom_named_plot_coordinates_match_original_groups() {
         let saved = doc.encode().unwrap();
         let last = |bytes: &[u8]| {
             let entries = records(bytes).unwrap();
-            let start = entries.iter().rfind(|r| r.kind == 0x07d0).unwrap().start;
-            let end = entries.iter().rfind(|r| r.kind == 0x07d7).unwrap().data.end;
+            let start = entries
+                .iter()
+                .rfind(|r| r.kind == record_kind::GOBJ_HEADER)
+                .unwrap()
+                .start;
+            let end = entries
+                .iter()
+                .rfind(|r| r.kind == record_kind::GOBJ_END)
+                .unwrap()
+                .data
+                .end;
             bytes[start..end].to_vec()
         };
         assert_eq!(last(&saved), last(original));
@@ -225,8 +253,17 @@ fn frame_only_plot_point_matches_original() {
     let generated = doc.encode().unwrap();
     let last = |bytes: &[u8]| {
         let entries = records(bytes).unwrap();
-        let start = entries.iter().rfind(|r| r.kind == 0x07d0).unwrap().start;
-        let end = entries.iter().rfind(|r| r.kind == 0x07d7).unwrap().data.end;
+        let start = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_HEADER)
+            .unwrap()
+            .start;
+        let end = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_END)
+            .unwrap()
+            .data
+            .end;
         bytes[start..end].to_vec()
     };
     assert_eq!(last(&generated), last(original));
@@ -271,8 +308,17 @@ fn plot_points_anchor_to_first_object_in_mixed_sketches() {
         let generated = doc.encode().unwrap();
         let last = |bytes: &[u8]| {
             let entries = records(bytes).unwrap();
-            let start = entries.iter().rfind(|r| r.kind == 0x07d0).unwrap().start;
-            let end = entries.iter().rfind(|r| r.kind == 0x07d7).unwrap().data.end;
+            let start = entries
+                .iter()
+                .rfind(|r| r.kind == record_kind::GOBJ_HEADER)
+                .unwrap()
+                .start;
+            let end = entries
+                .iter()
+                .rfind(|r| r.kind == record_kind::GOBJ_END)
+                .unwrap()
+                .data
+                .end;
             bytes[start..end].to_vec()
         };
         assert_eq!(last(&generated), last(original));
@@ -304,8 +350,17 @@ fn polar_table_data_matches_original_point_group() {
     let saved = generated.encode().unwrap();
     let last = |bytes: &[u8]| {
         let entries = records(bytes).unwrap();
-        let start = entries.iter().rfind(|r| r.kind == 0x07d0).unwrap().start;
-        let end = entries.iter().rfind(|r| r.kind == 0x07d7).unwrap().data.end;
+        let start = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_HEADER)
+            .unwrap()
+            .start;
+        let end = entries
+            .iter()
+            .rfind(|r| r.kind == record_kind::GOBJ_END)
+            .unwrap()
+            .data
+            .end;
         bytes[start..end].to_vec()
     };
     assert_eq!(last(&saved), last(original));
