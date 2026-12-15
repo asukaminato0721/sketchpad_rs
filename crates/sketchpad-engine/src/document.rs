@@ -56,6 +56,7 @@ pub use sampled_image::{SampledImageDefinition, SampledImageDistortion, SampledI
 mod angle_marker;
 mod measurements;
 pub use angle_marker::{AngleMarkerGeometry, AngleMarkerStyle};
+pub use segment_marker::SegmentMarkerStyle;
 mod measurement_names;
 mod pages;
 mod parameter_names;

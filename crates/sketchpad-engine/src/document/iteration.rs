@@ -926,6 +926,41 @@ impl Document {
             .map(|_| ())
     }
 
+    /// Increment or decrement fixed depth on selected iteration images or descriptors.
+    pub fn adjust_selected_iteration_depth(&mut self, delta: i32) -> Result<usize, String> {
+        if delta == 0 {
+            return Ok(0);
+        }
+        let mut roots = Vec::new();
+        for &id in &self.selected {
+            if let Some(root) = self.iteration_root_id(id)
+                && !roots.contains(&root)
+            {
+                roots.push(root);
+            }
+        }
+        roots.sort_unstable();
+        let mut changed = 0usize;
+        for root in roots {
+            if let Some((_, IterationDepth::Fixed(current), final_only, maximum)) =
+                self.iteration_properties(root)
+            {
+                let next = if delta > 0 {
+                    current.saturating_add(delta as u32).min(maximum)
+                } else {
+                    current.saturating_sub(delta.unsigned_abs()).max(1)
+                };
+                if next != current && self.set_iteration_properties(root, Some(next), final_only)? {
+                    changed += 1;
+                }
+            }
+        }
+        if changed == 0 {
+            return Err("Select a fixed-depth iteration whose depth can change".into());
+        }
+        Ok(changed)
+    }
+
     fn mapped_segment_iteration_images(
         &self,
         source: usize,

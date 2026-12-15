@@ -373,6 +373,67 @@ impl Document {
         self.set_plot_properties_impl(plot, min, max, samples, None)
             .map(|_| ())
     }
+
+    /// Increase or decrease the sample resolution of selected plots, loci, or sampled images.
+    pub fn adjust_selected_resolution(&mut self, increase: bool) -> Result<usize, String> {
+        let mut targets: Vec<usize> = self.selected.iter().copied().collect();
+        targets.sort_unstable();
+        let next_samples = |current: u32, min_allowed: u32, max_allowed: u32| -> u32 {
+            let scaled = if increase {
+                let step = (current / 2).max(10);
+                current.saturating_add(step)
+            } else {
+                let step = (current / 3).max(10);
+                current.saturating_sub(step)
+            };
+            scaled.clamp(min_allowed, max_allowed)
+        };
+        let mut changed = 0usize;
+        for id in targets {
+            let Some(object) = id.checked_sub(1).and_then(|idx| self.objects.get(idx)) else {
+                return Err("Unknown selected object".into());
+            };
+            if object.deleted || object.page != self.active_page {
+                return Err("Select objects on the active page".into());
+            }
+            match &object.kind {
+                Kind::FunctionPlot(..) | Kind::ParametricPlot(..) | Kind::ParameterLocus(..) => {
+                    if let Some((min, max, samples)) = self.plot_range(id) {
+                        let updated = next_samples(samples, 20, 250_000);
+                        if updated != samples {
+                            self.set_plot_range(id, min, max, updated)?;
+                            changed += 1;
+                        }
+                    }
+                }
+                Kind::Locus(refs, samples) => {
+                    let updated = next_samples(*samples, 20, 250_000);
+                    if updated != *samples {
+                        let refs = refs.clone();
+                        self.transaction(|doc| {
+                            doc.objects.edit(id - 1).kind = Kind::Locus(refs, updated);
+                            Ok(())
+                        })?;
+                        changed += 1;
+                    }
+                }
+                Kind::SampledImage(definition) => {
+                    let current = definition.samples();
+                    let distortion = definition.distortion();
+                    let updated = next_samples(current, 5, 250_000);
+                    if updated != current {
+                        self.set_sampled_image_properties(id, updated, distortion)?;
+                        changed += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed == 0 {
+            return Err("Select a plot, locus, or sampled image whose resolution can change".into());
+        }
+        Ok(changed)
+    }
     pub fn plot_properties(&self, plot: usize) -> Option<(f64, f64, u32, PlotPresentation)> {
         let (min, max, samples) = self.plot_range(plot)?;
         let object = self.objects.get(plot.checked_sub(1)?)?;

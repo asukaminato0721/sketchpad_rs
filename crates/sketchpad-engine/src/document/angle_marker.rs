@@ -32,27 +32,117 @@ pub struct AngleMarkerGeometry {
 }
 
 impl Document {
+    pub fn add_angle_marker(
+        &mut self,
+        first: usize,
+        vertex: usize,
+        last: usize,
+        count: u16,
+    ) -> Result<usize, String> {
+        if !(1..=3).contains(&count) {
+            return Err("Angle marker arc count must be 1, 2, or 3".into());
+        }
+        if first == vertex || vertex == last || first == last {
+            return Err("Select three distinct points for an angle marker".into());
+        }
+        let valid_point = |id: usize| {
+            id.checked_sub(1)
+                .and_then(|index| self.objects.get(index))
+                .is_some_and(|object| {
+                    !object.deleted
+                        && object.page == self.active_page
+                        && self.position(id).is_some()
+                })
+        };
+        if !valid_point(first) || !valid_point(vertex) || !valid_point(last) {
+            return Err("Angle marker requires three defined points on this page".into());
+        }
+        self.transaction(|doc| Ok(doc.add(Kind::AngleMarker(first, vertex, last, count))))
+    }
+
+    pub fn set_angle_marker_count(&mut self, id: usize, count: u16) -> Result<(), String> {
+        if !(1..=3).contains(&count) {
+            return Err("Angle marker arc count must be 1, 2, or 3".into());
+        }
+        let object = self
+            .objects
+            .get(id.checked_sub(1).ok_or("Invalid angle marker ID")?)
+            .ok_or("Unknown angle marker ID")?;
+        if object.deleted || object.page != self.active_page {
+            return Err("Select an angle marker on the current page".into());
+        }
+        let Kind::AngleMarker(a, b, c, _) = object.kind else {
+            return Err("Select an angle marker".into());
+        };
+        self.transaction(|doc| {
+            doc.objects.edit(id - 1).kind = Kind::AngleMarker(a, b, c, count);
+            Ok(())
+        })
+    }
+
+    pub fn cycle_angle_marker(&mut self, id: usize) -> Result<u16, String> {
+        let current = match self
+            .objects
+            .get(id.checked_sub(1).ok_or("Invalid angle marker ID")?)
+            .map(|object| &object.kind)
+        {
+            Some(Kind::AngleMarker(_, _, _, count)) => *count,
+            _ => return Err("Select an angle marker".into()),
+        };
+        let next = if current >= 3 { 1 } else { current + 1 };
+        self.set_angle_marker_count(id, next)?;
+        Ok(next)
+    }
+
+    pub fn set_angle_marker_arrow(&mut self, id: usize, arrow: bool) -> Result<(), String> {
+        let object = self
+            .objects
+            .get(id.checked_sub(1).ok_or("Invalid angle marker ID")?)
+            .ok_or("Unknown angle marker ID")?;
+        if object.deleted || object.page != self.active_page || object.angle_marker_style.is_none()
+        {
+            return Err("Select an angle marker on the current page".into());
+        }
+        self.transaction(|doc| {
+            if let Some(style) = doc.objects.edit(id - 1).angle_marker_style.as_mut() {
+                style.arrow = arrow;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn patch_angle_marker_styles(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         if !self.objects.iter().any(|o| o.angle_marker_style.is_some()) {
             return Ok(bytes);
         }
         let rs = super::records(&bytes)?;
         let mut objects = self.objects.iter().filter(|o| !o.deleted);
-        let mut style = None;
+        let mut current: Option<(AngleMarkerStyle, Option<u16>)> = None;
         for record in super::embedded_tools::document_records(&rs) {
             if record.kind == 0x07d0 {
-                style = objects.next().and_then(|o| o.angle_marker_style);
-                if let Some(style) = style {
+                current = objects.next().and_then(|o| {
+                    let style = o.angle_marker_style?;
+                    let count = match o.kind {
+                        Kind::AngleMarker(_, _, _, count) => Some(count),
+                        _ => None,
+                    };
+                    Some((style, count))
+                });
+                if let Some((style, _)) = current {
                     bytes[record.data.start + 16..record.data.start + 18]
                         .copy_from_slice(&style.opacity.to_le_bytes());
                 }
             } else if record.kind == 0x090e {
-                if let Some(style) = style {
+                if let Some((style, count)) = current {
+                    if let Some(count) = count {
+                        bytes[record.data.start..record.data.start + 2]
+                            .copy_from_slice(&count.to_le_bytes());
+                    }
                     bytes[record.data.start + 2..record.data.start + 4]
                         .copy_from_slice(&u16::from(style.arrow).to_le_bytes());
                 }
             } else if record.kind == 0x07d7 {
-                style = None;
+                current = None;
             }
         }
         Ok(bytes)

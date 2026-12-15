@@ -106,6 +106,18 @@ impl Document {
         }
         Ok(self.add(Kind::SectorBoundary(arc)))
     }
+    /// Add an arc-segment (chord + arc) interior for a live Arc on the active page.
+    pub fn add_circular_segment_boundary(&mut self, arc: usize) -> Result<usize, String> {
+        if !supported_circular_segment_source(
+            &self.objects,
+            arc,
+            self.active_page,
+            self.objects.len() + 1,
+        ) {
+            return Err("Arc segment interior requires a live Arc on this page".into());
+        }
+        Ok(self.add(Kind::CircularSegmentBoundary(arc)))
+    }
     /// Native retains finite parameters outside [0,1] as undefined points.
     pub fn add_point_on_sector(&mut self, host: usize, t: f64) -> Result<usize, String> {
         if !t.is_finite()

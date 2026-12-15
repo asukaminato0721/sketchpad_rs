@@ -116,6 +116,183 @@ impl Document {
         Ok(())
     }
 
+    pub fn can_merge_point_to_path(&self, point_id: usize, host_id: usize) -> bool {
+        if point_id == host_id || self.page_count != 1 || !self.safe_structure {
+            return false;
+        }
+        let Some(point_object) = self.objects.get(point_id.saturating_sub(1)) else {
+            return false;
+        };
+        let Some(host_object) = self.objects.get(host_id.saturating_sub(1)) else {
+            return false;
+        };
+        if point_object.deleted
+            || host_object.deleted
+            || point_object.page != self.active_page
+            || host_object.page != self.active_page
+        {
+            return false;
+        }
+        let Kind::Free(pos) = point_object.kind else {
+            return false;
+        };
+        self.constrained_point(host_id, pos).is_some()
+    }
+
+    /// Merge an independent Free point onto a path host, preserving label, style, and children.
+    pub fn merge_point_to_path(
+        &mut self,
+        point_id: usize,
+        host_id: usize,
+    ) -> Result<usize, String> {
+        if !self.can_merge_point_to_path(point_id, host_id) {
+            return Err(
+                "Select one independent point and one path object in a safe single-page sketch"
+                    .into(),
+            );
+        }
+        let source_obj = &self.objects[point_id - 1];
+        let Kind::Free(pos) = source_obj.kind else {
+            unreachable!();
+        };
+        let constrained = self
+            .constrained_point(host_id, pos)
+            .ok_or("Selected host cannot constrain a point")?;
+        let preserved_label = source_obj.label.clone();
+        let preserved_style = source_obj.visual_style;
+        let preserved_visible = source_obj.visible;
+        let preserved_tracing = source_obj.tracing;
+        let mut candidate = self.clone();
+        candidate.checkpoint();
+        let target_id = if point_id > host_id && point_id > candidate.source_count {
+            let mut target = candidate.objects.edit(point_id - 1);
+            target.kind = constrained;
+            target.midpoint_host = None;
+            target.constraint_offset = None;
+            target.point_offset = None;
+            drop(target);
+            candidate.selected.clear();
+            candidate.selected.insert(point_id);
+            point_id
+        } else {
+            let target_id = candidate.add(constrained);
+            {
+                let mut target = candidate.objects.edit(target_id - 1);
+                target.label = preserved_label;
+                target.visual_style = preserved_style;
+                target.visible = preserved_visible;
+                target.tracing = preserved_tracing;
+            }
+            let original_len = candidate.objects.len();
+            let mut ids: Vec<_> = (0..=original_len).collect();
+            ids[point_id] = target_id;
+            let mut relocated = std::collections::BTreeSet::from([point_id]);
+            for id in (1..original_len).filter(|&id| id != point_id && id != target_id) {
+                let object = &candidate.objects[id - 1];
+                let depends_on_relocated = !object.deleted
+                    && (object
+                        .kind
+                        .dependencies()
+                        .iter()
+                        .any(|dep| relocated.contains(dep))
+                        || object
+                            .midpoint_host
+                            .is_some_and(|host| relocated.contains(&host)));
+                if depends_on_relocated {
+                    let remapped_kind = object.kind.remap_checked(&ids)?;
+                    let remapped_midpoint = object.midpoint_host.map(|host| ids[host]);
+                    let label = object.label.clone();
+                    let visual_style = object.visual_style;
+                    let visible = object.visible;
+                    let tracing = object.tracing;
+                    let interior_order = object.interior_order;
+                    let angle_marker_style = object.angle_marker_style;
+                    let new_id = candidate.add(remapped_kind);
+                    {
+                        let mut moved = candidate.objects.edit(new_id - 1);
+                        moved.midpoint_host = remapped_midpoint;
+                        moved.label = label;
+                        moved.visual_style = visual_style;
+                        moved.visible = visible;
+                        moved.tracing = tracing;
+                        moved.interior_order = interior_order;
+                        moved.angle_marker_style = angle_marker_style;
+                    }
+                    candidate.objects.edit(id - 1).deleted = true;
+                    ids[id] = new_id;
+                    ids.push(new_id);
+                    relocated.insert(id);
+                }
+            }
+            candidate.objects.edit(point_id - 1).deleted = true;
+            candidate.merge_aliases.insert(point_id, target_id);
+            candidate.selected.clear();
+            candidate.selected.insert(target_id);
+            target_id
+        };
+        candidate
+            .dependency_index()
+            .map_err(|error| error.to_string())?;
+        let encoded = candidate.encode()?;
+        let reparsed = Self::from_bytes(&encoded, None)?;
+        candidate.validate_reparsed(&reparsed)?;
+        *self = candidate;
+        Ok(target_id)
+    }
+
+    /// Reorder selected filled regions to the top (front) or bottom (back) of the active page.
+    pub fn reorder_selected_regions(&mut self, to_front: bool) -> Result<usize, String> {
+        let mut targets: Vec<usize> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id.checked_sub(1)
+                    .and_then(|idx| self.objects.get(idx))
+                    .is_some_and(|object| {
+                        !object.deleted
+                            && object.page == self.active_page
+                            && object.kind.is_filled_region()
+                            && object.interior_order.is_some()
+                    })
+            })
+            .collect();
+        targets.sort_unstable();
+        if targets.is_empty() {
+            return Err("Select one or more polygon, circle, sector, or arc-segment interiors".into());
+        }
+        let mut extreme = self
+            .objects
+            .iter()
+            .filter(|object| {
+                !object.deleted
+                    && object.page == self.active_page
+                    && object.kind.is_filled_region()
+            })
+            .filter_map(|object| object.interior_order)
+            .fold(
+                if to_front { i32::MIN } else { i32::MAX },
+                |acc, order| if to_front { acc.max(order) } else { acc.min(order) },
+            );
+        if extreme == i32::MIN || extreme == i32::MAX {
+            extreme = 0;
+        }
+        let mut candidate = self.clone();
+        candidate.checkpoint();
+        for &id in &targets {
+            extreme = if to_front {
+                extreme.checked_add(1).ok_or("Interior drawing order overflow")?
+            } else {
+                extreme.checked_sub(1).ok_or("Interior drawing order underflow")?
+            };
+            candidate.objects.edit(id - 1).interior_order = Some(extreme);
+        }
+        candidate.dirty = true;
+        candidate.verify_roundtrip()?;
+        *self = candidate;
+        Ok(targets.len())
+    }
+
     // Native flag 2 suppresses auxiliary objects. Flag 4 suppresses text
     // components used inside combined captions. Both retain their live values.
     // Ordinary hide/show leaves these independent flags intact.

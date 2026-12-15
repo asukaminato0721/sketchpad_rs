@@ -252,7 +252,9 @@ impl Document {
             self.patch_sampled_image_properties(self.encode_core()?)?,
         )?)?;
         self.encode_page_names(self.patch_active_page(
-            self.patch_measurement_precisions(self.patch_angle_marker_styles(bytes)?)?,
+            self.patch_measurement_precisions(
+                self.patch_segment_markers(self.patch_angle_marker_styles(bytes)?)?,
+            )?,
         )?)
     }
     fn encode_core(&self) -> Result<Vec<u8>, String> {
