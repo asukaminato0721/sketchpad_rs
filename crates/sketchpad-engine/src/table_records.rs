@@ -1,6 +1,9 @@
 //! Bounded GSP4 support for numeric parameters and verified snapshot tables.
 //! Unknown layouts and values are refused before writing.
 
+use sketchpad_format::put_record;
+use std::sync::OnceLock;
+
 mod calculation_tape;
 pub(crate) use calculation_tape::CalculationTape;
 const TEMPLATE_DOCUMENT: &[u8] =
@@ -178,25 +181,7 @@ fn records(bytes: &[u8], start: usize) -> Result<Vec<Record>, String> {
     })
 }
 
-fn default_parameter_expected_payload() -> &'static [u8] {
-    static EXPECTED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    EXPECTED
-        .get_or_init(|| {
-            let template = object_group(DEFAULT_PARAMETER, 1);
-            let base = records(&template, 0).unwrap();
-            template[base[1].payload..base[1].data_end].to_vec()
-        })
-        .as_slice()
-}
-
-fn table_template() -> Vec<u8> {
-    let rs = records(TEMPLATE_DOCUMENT, 4).unwrap();
-    let start = rs.iter().filter(|r| r.kind == 0x07d0).nth(1).unwrap().start;
-    let end = rs.iter().filter(|r| r.kind == 0x07d7).nth(1).unwrap().end;
-    TEMPLATE_DOCUMENT[start..end].to_vec()
-}
-
-fn object_group(document: &[u8], ordinal: usize) -> Vec<u8> {
+fn object_group_slice(document: &[u8], ordinal: usize) -> &[u8] {
     let rs = records(document, 4).unwrap();
     let start = rs
         .iter()
@@ -210,7 +195,65 @@ fn object_group(document: &[u8], ordinal: usize) -> Vec<u8> {
         .nth(ordinal - 1)
         .unwrap()
         .end;
-    document[start..end].to_vec()
+    &document[start..end]
+}
+
+fn default_parameter_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(DEFAULT_PARAMETER, 1))
+}
+
+fn second_parameter_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(TWO_PARAMETERS, 2))
+}
+
+fn named_parameter_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(NAMED_PARAMETER, 1))
+}
+
+fn named_parameter_label_prefix() -> &'static [u8] {
+    static PREFIX: OnceLock<&'static [u8]> = OnceLock::new();
+    PREFIX.get_or_init(|| {
+        let named = named_parameter_template();
+        let named_records = records(named, 0).unwrap();
+        &named[named_records[2].payload..named_records[2].payload + 22]
+    })
+}
+
+fn calculation_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(CALCULATION, 2))
+}
+
+fn parameter_calculation_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(PARAMETER_CALCULATION_NATIVE, 2))
+}
+
+fn two_column_table_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(TWO_COLUMN_TABLE, 3))
+}
+
+fn default_parameter_expected_payload() -> &'static [u8] {
+    static EXPECTED: OnceLock<&'static [u8]> = OnceLock::new();
+    EXPECTED.get_or_init(|| {
+        let template = default_parameter_template();
+        let base = records(template, 0).unwrap();
+        &template[base[1].payload..base[1].data_end]
+    })
+}
+
+fn table_template() -> &'static [u8] {
+    static SLICE: OnceLock<&'static [u8]> = OnceLock::new();
+    SLICE.get_or_init(|| object_group_slice(TEMPLATE_DOCUMENT, 2))
+}
+
+#[cfg(test)]
+fn object_group(document: &[u8], ordinal: usize) -> Vec<u8> {
+    object_group_slice(document, ordinal).to_vec()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,11 +453,11 @@ fn shift_decimal_words(words: &[u16], places: i32) -> Result<Vec<u16>, String> {
 
 impl ParameterGroup {
     pub fn default_value() -> Self {
-        Self::parse(&object_group(DEFAULT_PARAMETER, 1)).unwrap()
+        Self::parse(default_parameter_template()).unwrap()
     }
 
     pub fn second_default_value() -> Self {
-        Self::parse(&object_group(TWO_PARAMETERS, 2)).unwrap()
+        Self::parse(second_parameter_template()).unwrap()
     }
 
     pub fn named(name: &str, value: f64) -> Result<Self, String> {
@@ -426,12 +469,10 @@ impl ParameterGroup {
         if !valid {
             return Err("Name must contain 1–32 ASCII letters, digits, or underscores and begin with a letter".into());
         }
-        let mut group = Self::parse(&object_group(NAMED_PARAMETER, 1))?;
+        let mut group = Self::parse(named_parameter_template())?;
         group.set_value(value)?;
         let rs = records(&group.bytes, 0)?;
-        let named = object_group(NAMED_PARAMETER, 1);
-        let named_records = records(&named, 0)?;
-        let mut label = named[named_records[2].payload..named_records[2].payload + 22].to_vec();
+        let mut label = named_parameter_label_prefix().to_vec();
         label.extend_from_slice(&(name.len() as u16).to_le_bytes());
         label.extend_from_slice(name.as_bytes());
         label.push(0);
@@ -631,9 +672,7 @@ impl ParameterGroup {
             _ => return Err("Unsupported generated parameter units".into()),
         };
         let name = format!("t[{number}]");
-        let named = object_group(NAMED_PARAMETER, 1);
-        let named_records = records(&named, 0)?;
-        let mut label = named[named_records[2].payload..named_records[2].payload + 22].to_vec();
+        let mut label = named_parameter_label_prefix().to_vec();
         label[..2].copy_from_slice(&((name.len() + 2) as u16).to_le_bytes());
         label.extend_from_slice(&(name.len() as u16).to_le_bytes());
         label.extend_from_slice(name.as_bytes());
@@ -643,10 +682,7 @@ impl ParameterGroup {
         }
         let rs = records(&self.bytes, 0)?;
         let mut bytes = Vec::new();
-        for record in rs {
-            if record.kind == 0x07d5 {
-                continue;
-            }
+        for record in rs.into_iter().filter(|record| record.kind != 0x07d5) {
             if record.kind == 0x07d8 {
                 put_record(&mut bytes, 0x07d5, &label);
             }
@@ -1912,7 +1948,7 @@ impl ParameterCalculationGroup {
             return Err("Select a parameter".into());
         }
         let words = calculation_words(expression, source_name)?;
-        let base = object_group(PARAMETER_CALCULATION_NATIVE, 2);
+        let base = parameter_calculation_template();
         let rs = records(&base, 0)?;
         let mut payload = base[rs[2].payload..rs[2].end].to_vec();
         payload.truncate(92);
@@ -1976,7 +2012,7 @@ impl ParameterCalculationGroup {
             }
         }
         let unit = tree.units(units)?;
-        let base = object_group(PARAMETER_CALCULATION_NATIVE, 2);
+        let base = parameter_calculation_template();
         let rs = records(&base, 0)?;
         let mut bytes = base[..rs[1].start].to_vec();
         let mut refs = (sources.len() as u32).to_le_bytes().to_vec();
@@ -2083,7 +2119,7 @@ impl ParameterCalculationGroup {
         {
             return Err("Unsupported parameter calculation header".into());
         }
-        let template = object_group(PARAMETER_CALCULATION_NATIVE, 2);
+        let template = parameter_calculation_template();
         let template_records = records(&template, 0)?;
         let expected = &template[template_records[2].payload..template_records[2].end];
         for range in [0..12, 16..22, 24..26, 32..36, 40..44, 46..48] {
@@ -2639,7 +2675,7 @@ impl CalculationGroup {
 
     pub fn literal_two_plus_three() -> Self {
         Self {
-            bytes: object_group(CALCULATION, 2),
+            bytes: calculation_template().to_vec(),
         }
     }
     pub fn from_expression(expression: &str) -> Result<Self, String> {
@@ -2817,7 +2853,7 @@ impl CalculationGroup {
         {
             return Err("Unsupported calculation byte length".into());
         }
-        let template = object_group(CALCULATION, 2);
+        let template = calculation_template();
         let base = records(&template, 0)?;
         let expected = &template[base[1].payload..base[1].end];
         for range in [0..12, 16..22, 24..26, 32..36, 40..44, 46..48] {
@@ -3006,15 +3042,6 @@ fn append_to_blank(blank: &[u8], group: &[u8]) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
-fn put_record(out: &mut Vec<u8>, kind: u32, payload: &[u8]) {
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.extend_from_slice(&kind.to_le_bytes());
-    out.extend_from_slice(payload);
-    if !payload.len().is_multiple_of(2) {
-        out.push(0);
-    }
-}
-
 pub(crate) fn table_value_text(value: f64) -> Result<String, String> {
     if !value.is_finite()
         || value.abs() > 99.99
@@ -3151,7 +3178,7 @@ fn canonical_pair_table(
     if sources[0] == 0 || sources[1] == 0 || sources[0] == sources[1] {
         return Err("Invalid pair table sources".into());
     }
-    let base = object_group(TWO_COLUMN_TABLE, 3);
+    let base = two_column_table_template();
     let rs = records(&base, 0)?;
     let mut layout = base[rs[2].payload..rs[2].payload + 72].to_vec();
     layout[12..14].copy_from_slice(&anchor.0.to_le_bytes());
@@ -3312,13 +3339,16 @@ fn canonical_indexed_table(
     if source == 0 || !(1..=256).contains(&values.len()) {
         return Err("Invalid indexed table source or rows".into());
     }
-    let base = object_group(
-        include_bytes!(
-            "../../../tests/fixtures/numeric_parameter_table_all_unnamed_native_created.gsp"
-        ),
-        15,
-    );
-    let rs = records(&base, 0)?;
+    static INDEXED_TEMPLATE: OnceLock<&'static [u8]> = OnceLock::new();
+    let base = INDEXED_TEMPLATE.get_or_init(|| {
+        object_group_slice(
+            include_bytes!(
+                "../../../tests/fixtures/numeric_parameter_table_all_unnamed_native_created.gsp"
+            ),
+            15,
+        )
+    });
+    let rs = records(base, 0)?;
     let mut layout = base[rs[2].payload..rs[2].payload + 28].to_vec();
     layout[12..14].copy_from_slice(&anchor.0.to_le_bytes());
     layout[14..16].copy_from_slice(&anchor.1.to_le_bytes());
@@ -3549,7 +3579,7 @@ impl TableGroup {
 
     pub fn default_snapshot() -> Self {
         Self {
-            bytes: table_template(),
+            bytes: table_template().to_vec(),
         }
     }
 
@@ -3588,7 +3618,7 @@ impl TableGroup {
 
     pub fn pair_snapshot() -> Self {
         Self {
-            bytes: object_group(TWO_COLUMN_TABLE, 3),
+            bytes: two_column_table_template().to_vec(),
         }
     }
 
