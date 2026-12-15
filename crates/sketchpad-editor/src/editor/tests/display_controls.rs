@@ -239,3 +239,109 @@ fn text_palette_formats_selected_text_without_changing_document_visibility_state
         Some(4)
     );
 }
+
+#[test]
+fn curve_styles_svg_preserves_stroke_width_color_and_pattern() {
+    use sketchpad_engine::style_records::LinePattern;
+    for (name, bytes, pattern) in [
+        (
+            "function",
+            include_bytes!("../../../../../tests/fixtures/curve_style_function_native_verified.gsp")
+                .as_slice(),
+            LinePattern::Dashed,
+        ),
+        (
+            "parametric",
+            include_bytes!(
+                "../../../../../tests/fixtures/curve_style_parametric_native_verified.gsp"
+            )
+            .as_slice(),
+            LinePattern::Dashed,
+        ),
+        (
+            "polar",
+            include_bytes!("../../../../../tests/fixtures/curve_style_polar_native_verified.gsp")
+                .as_slice(),
+            LinePattern::Dotted,
+        ),
+        (
+            "point_locus",
+            include_bytes!(
+                "../../../../../tests/fixtures/curve_style_point_locus_native_verified.gsp"
+            )
+            .as_slice(),
+            LinePattern::Dashed,
+        ),
+        (
+            "parameter_locus",
+            include_bytes!(
+                "../../../../../tests/fixtures/curve_style_parameter_locus_native_verified.gsp"
+            )
+            .as_slice(),
+            LinePattern::Dashed,
+        ),
+    ] {
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let curves: Vec<usize> = doc
+            .objects()
+            .iter()
+            .filter(|o| {
+                !o.deleted
+                    && matches!(
+                        o.kind,
+                        Kind::FunctionPlot(..)
+                            | Kind::ParametricPlot(..)
+                            | Kind::Locus(..)
+                            | Kind::ParameterLocus(..)
+                    )
+            })
+            .map(|o| o.id)
+            .collect();
+        let points: Vec<Point> = curves
+            .iter()
+            .flat_map(|id| {
+                doc.function_plot_segments(*id, 384)
+                    .or_else(|| doc.parametric_plot_segments(*id, 384))
+                    .or_else(|| {
+                        doc.locus_strokes(*id, 384)
+                            .map(|segments| segments.into_iter().map(|(a, b, _)| (a, b)).collect())
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flat_map(|(a, b)| [a, b])
+            })
+            .collect();
+        let (min_x, max_x, min_y, max_y) = points.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(xmin, xmax, ymin, ymax), p| {
+                (xmin.min(p.x), xmax.max(p.x), ymin.min(p.y), ymax.max(p.y))
+            },
+        );
+        let vp = crate::render::Viewport {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., 800.)),
+            scale: (800. / (max_x - min_x).max(1.)).min(600. / (max_y - min_y).max(1.)) as f32,
+            center: Point {
+                x: (min_x + max_x) / 2.,
+                y: (min_y + max_y) / 2.,
+            },
+        };
+        let svg = crate::render::svg_page(&doc, &vp).unwrap();
+        assert!(
+            svg.contains("stroke=\"#0e96d2\" stroke-width=\"4\""),
+            "{name}"
+        );
+        assert!(
+            svg.contains(if pattern == LinePattern::Dotted {
+                "stroke-dasharray=\"2 5\""
+            } else {
+                "stroke-dasharray=\"9 6\""
+            }),
+            "{name}"
+        );
+    }
+}

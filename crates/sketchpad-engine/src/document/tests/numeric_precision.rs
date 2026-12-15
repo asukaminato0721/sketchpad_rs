@@ -12,7 +12,7 @@ fn scientific_dimension_captions_follow_geometry_precision_and_copied_sources() 
         (8, "6.72 · 10⁸ cm²"),
         (9, "2.65 · 10⁶ cm"),
     ] {
-        let (_, lines) = crate::render::number_lines_for_object(&doc, id).unwrap();
+        let (_, lines) = crate::number_display::number_lines_for_object(&doc, id).unwrap();
         assert!(lines[0].ends_with(suffix), "{}", lines[0]);
     }
     doc.move_point(2, Point { x: 250., y: 180. });
@@ -26,7 +26,7 @@ fn scientific_dimension_captions_follow_geometry_precision_and_copied_sources() 
         (8, "1.5130 · 10⁹ cm²"),
         (9, "3.9688 · 10⁶ cm"),
     ] {
-        let (_, lines) = crate::render::number_lines_for_object(&doc, id).unwrap();
+        let (_, lines) = crate::number_display::number_lines_for_object(&doc, id).unwrap();
         assert!(lines[0].ends_with(suffix), "{}", lines[0]);
     }
     let full_value = doc.numeric_value(8).unwrap();
@@ -39,7 +39,7 @@ fn scientific_dimension_captions_follow_geometry_precision_and_copied_sources() 
         .unwrap();
     let reopened = Document::from_bytes(&doc.encode().unwrap(), None).unwrap();
     assert_eq!(reopened.numeric_value(copied), Some(full_value));
-    let (_, lines) = crate::render::number_lines_for_object(&reopened, copied).unwrap();
+    let (_, lines) = crate::number_display::number_lines_for_object(&reopened, copied).unwrap();
     assert!(lines[0].ends_with("1.5130 · 10⁹ cm²"));
     let area_bytes =
         include_bytes!("../../../../../tests/fixtures/scientific_area_native_verified.gsp");
@@ -103,7 +103,7 @@ fn native_scientific_captions_preserve_boundary_rounding_units_and_labels() {
         assert!(!doc.partial_view);
         assert_eq!(doc.encode().unwrap(), bytes);
         for (index, caption) in captions.iter().enumerate() {
-            let (_, lines) = crate::render::number_lines_for_object(&doc, index + 1).unwrap();
+            let (_, lines) = crate::number_display::number_lines_for_object(&doc, index + 1).unwrap();
             assert!(lines[0].ends_with(caption), "{}", lines[0]);
         }
     }
@@ -133,7 +133,7 @@ fn calculation_precision_import_edit_undo_copy_and_numeric_labels() {
     assert!(!doc.partial_view);
     assert_eq!(doc.encode().unwrap(), bytes);
     for (id, caption) in [(8, "5.292 cm"), (9, "2.0000"), (11, "0.24690"), (12, "5")] {
-        let (_, lines) = crate::render::number_lines_for_object(&doc, id).unwrap();
+        let (_, lines) = crate::number_display::number_lines_for_object(&doc, id).unwrap();
         assert!(lines[0].ends_with(caption), "{}", lines[0]);
     }
     assert_eq!(doc.numeric_value(12), Some(5.125));
@@ -243,7 +243,7 @@ fn extended_parameter_values_preserve_precision_and_dependencies() {
             panic!("parameter")
         };
         assert_eq!(group.value_text(), caption);
-        let (_, lines) = crate::render::number_lines(&doc.objects[id - 1].kind).unwrap();
+        let (_, lines) = crate::number_display::number_lines(&doc.objects[id - 1].kind).unwrap();
         assert_eq!(lines, vec![format!("{} = {caption}", group.name())]);
     }
     doc.set_parameter_value(1, 0.1234567890123456).unwrap();
@@ -646,7 +646,7 @@ fn named_parameter_tables_decode_and_save() {
     assert_eq!(reopened.encode().unwrap(), encoded);
     generated.set_parameter_value(1, 3.25).unwrap();
     assert_eq!(
-        crate::render::number_lines_for_object(&generated, table_id)
+        crate::number_display::number_lines_for_object(&generated, table_id)
             .unwrap()
             .1,
         vec!["speed", "2.5", "3.25"]
@@ -658,7 +658,7 @@ fn named_parameter_tables_decode_and_save() {
     );
     generated.change_table_rows(table_id, false).unwrap();
     assert_eq!(
-        crate::render::number_lines_for_object(&generated, table_id)
+        crate::number_display::number_lines_for_object(&generated, table_id)
             .unwrap()
             .1,
         vec!["speed", "2.5", "3.25"]

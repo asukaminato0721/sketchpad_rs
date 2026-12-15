@@ -240,7 +240,12 @@ fn numeric_iteration_parameter_depth_native_edit_copy_and_deletion() {
         Kind::PointParameterIteration(1, 3, 5, 4, 6, IterationDepth::Value(2))
     );
     assert_eq!(doc.point_numeric_label(6).unwrap().1, "1");
-    assert!(crate::render::number_lines_for_object(&doc, 4).unwrap().1[0].ends_with(" = 1"));
+    assert!(
+        crate::number_display::number_lines_for_object(&doc, 4)
+            .unwrap()
+            .1[0]
+            .ends_with(" = 1")
+    );
     assert_eq!(doc.point_parameter_iteration_labels(7).unwrap().len(), 5);
     let values = |doc: &Document, id| {
         doc.point_parameter_iteration_labels(id)

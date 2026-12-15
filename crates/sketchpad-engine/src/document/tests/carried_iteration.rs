@@ -190,7 +190,7 @@ fn multiple_measurement_units_and_live_depth_follow_both_sources() {
         .unwrap();
     assert!(doc.numeric_value(wrong).is_none());
     assert!(
-        crate::render::number_lines_for_object(&doc, wrong)
+        crate::number_display::number_lines_for_object(&doc, wrong)
             .unwrap()
             .1[0]
             .contains("undefined")
