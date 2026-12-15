@@ -167,9 +167,7 @@ impl Editor {
                 Tool::Text => matches!(kind, Kind::PlainText { .. } | Kind::ReferencedText { .. }),
                 Tool::Marker => matches!(
                     kind,
-                    Kind::SegmentMarker { .. }
-                        | Kind::SegmentArrow { .. }
-                        | Kind::AngleMarker(..)
+                    Kind::SegmentMarker { .. } | Kind::SegmentArrow { .. } | Kind::AngleMarker(..)
                 ),
                 _ => true,
             }

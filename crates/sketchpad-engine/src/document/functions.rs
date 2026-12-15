@@ -430,7 +430,9 @@ impl Document {
             }
         }
         if changed == 0 {
-            return Err("Select a plot, locus, or sampled image whose resolution can change".into());
+            return Err(
+                "Select a plot, locus, or sampled image whose resolution can change".into(),
+            );
         }
         Ok(changed)
     }

@@ -759,8 +759,10 @@ impl Editor {
                     }
                 }
                 if let Some(hover) = response.hover_pos() {
-                    let preview_stroke =
-                        egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(30, 110, 210, 180));
+                    let preview_stroke = egui::Stroke::new(
+                        1.5,
+                        egui::Color32::from_rgba_unmultiplied(30, 110, 210, 180),
+                    );
                     if let Some(first) = self.pending
                         && let Some(start_world) = doc.position(first)
                     {
@@ -782,8 +784,10 @@ impl Editor {
                                 let len = d.length();
                                 if len > 1. {
                                     let span = vp.rect.size().length() / len;
-                                    ui.painter()
-                                        .line_segment([start - d * span, start + d * span], preview_stroke);
+                                    ui.painter().line_segment(
+                                        [start - d * span, start + d * span],
+                                        preview_stroke,
+                                    );
                                 }
                             }
                             Tool::Circle => {
@@ -803,7 +807,8 @@ impl Editor {
                             .filter_map(|&id| doc.position(id).map(|pt| vp.screen(pt)))
                             .collect();
                         for pair in screen_pts.windows(2) {
-                            ui.painter().line_segment([pair[0], pair[1]], preview_stroke);
+                            ui.painter()
+                                .line_segment([pair[0], pair[1]], preview_stroke);
                         }
                         if let Some(&last) = screen_pts.last() {
                             ui.painter().line_segment([last, hover], preview_stroke);
@@ -815,7 +820,8 @@ impl Editor {
                     if self.tool == Tool::Marker && !self.marker_angle_points.is_empty() {
                         for &id in &self.marker_angle_points {
                             if let Some(pt) = doc.position(id) {
-                                ui.painter().circle_stroke(vp.screen(pt), 6., preview_stroke);
+                                ui.painter()
+                                    .circle_stroke(vp.screen(pt), 6., preview_stroke);
                             }
                         }
                     }

@@ -259,21 +259,24 @@ impl Document {
             .collect();
         targets.sort_unstable();
         if targets.is_empty() {
-            return Err("Select one or more polygon, circle, sector, or arc-segment interiors".into());
+            return Err(
+                "Select one or more polygon, circle, sector, or arc-segment interiors".into(),
+            );
         }
         let mut extreme = self
             .objects
             .iter()
             .filter(|object| {
-                !object.deleted
-                    && object.page == self.active_page
-                    && object.kind.is_filled_region()
+                !object.deleted && object.page == self.active_page && object.kind.is_filled_region()
             })
             .filter_map(|object| object.interior_order)
-            .fold(
-                if to_front { i32::MIN } else { i32::MAX },
-                |acc, order| if to_front { acc.max(order) } else { acc.min(order) },
-            );
+            .fold(if to_front { i32::MIN } else { i32::MAX }, |acc, order| {
+                if to_front {
+                    acc.max(order)
+                } else {
+                    acc.min(order)
+                }
+            });
         if extreme == i32::MIN || extreme == i32::MAX {
             extreme = 0;
         }
@@ -281,9 +284,13 @@ impl Document {
         candidate.checkpoint();
         for &id in &targets {
             extreme = if to_front {
-                extreme.checked_add(1).ok_or("Interior drawing order overflow")?
+                extreme
+                    .checked_add(1)
+                    .ok_or("Interior drawing order overflow")?
             } else {
-                extreme.checked_sub(1).ok_or("Interior drawing order underflow")?
+                extreme
+                    .checked_sub(1)
+                    .ok_or("Interior drawing order underflow")?
             };
             candidate.objects.edit(id - 1).interior_order = Some(extreme);
         }

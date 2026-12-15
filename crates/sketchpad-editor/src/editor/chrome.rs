@@ -70,12 +70,18 @@ impl Editor {
                         (Tool::Segment, "Segment"),
                         (Tool::Ray, "Ray"),
                         (Tool::Line, "Line"),
-                        (Tool::Polygon(super::PolygonToolMode::InteriorOnly), "Polygon"),
+                        (
+                            Tool::Polygon(super::PolygonToolMode::InteriorOnly),
+                            "Polygon",
+                        ),
                         (
                             Tool::Polygon(super::PolygonToolMode::InteriorAndEdges),
                             "Polygon with Edges",
                         ),
-                        (Tool::Polygon(super::PolygonToolMode::EdgesOnly), "Polygon Edges"),
+                        (
+                            Tool::Polygon(super::PolygonToolMode::EdgesOnly),
+                            "Polygon Edges",
+                        ),
                         (Tool::Text, "Text"),
                         (Tool::Marker, "Marker"),
                         (Tool::Info, "Information"),
@@ -135,11 +141,7 @@ impl Editor {
                                 );
                             }
                             Tool::Point => {
-                                p.circle_filled(
-                                    center,
-                                    3.,
-                                    egui::Color32::from_rgb(45, 95, 180),
-                                );
+                                p.circle_filled(center, 3., egui::Color32::from_rgb(45, 95, 180));
                             }
                             Tool::Circle => {
                                 p.circle_stroke(center, 8.5, stroke);

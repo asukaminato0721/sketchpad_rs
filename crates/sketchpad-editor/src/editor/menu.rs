@@ -340,11 +340,11 @@ impl Editor {
                             .copied()
                             .filter(|id| self.doc.selected.contains(id))
                             .collect::<Vec<_>>();
-                        match ordered.as_slice() {
-                            &[first, second] if self.doc.can_merge_point_to_path(first, second) => {
+                        match *ordered.as_slice() {
+                            [first, second] if self.doc.can_merge_point_to_path(first, second) => {
                                 Some((first, second))
                             }
-                            &[first, second] if self.doc.can_merge_point_to_path(second, first) => {
+                            [first, second] if self.doc.can_merge_point_to_path(second, first) => {
                                 Some((second, first))
                             }
                             _ => None,
@@ -1669,5 +1669,97 @@ mod tests {
             assert!(!editor.doc.dirty);
         }
         super::super::i18n::Language::English.activate();
+    }
+
+    #[test]
+    fn gsp5_tools_polygon_marker_ray_line_info_and_select_all_roundtrip() {
+        let mut editor = Editor::new(Document::new());
+        let vp = crate::render::Viewport {
+            rect: egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(800., 600.)),
+            scale: 1.,
+            center: sketchpad_engine::document::Point { x: 400., y: 300. },
+        };
+
+        // Ray & Line tools
+        editor.tool = super::super::Tool::Ray;
+        editor.click(&vp, egui::pos2(100., 100.), false);
+        editor.click(&vp, egui::pos2(200., 100.), false);
+        assert!(
+            editor
+                .doc
+                .objects()
+                .iter()
+                .any(|o| matches!(o.kind, Kind::Ray(..)))
+        );
+
+        editor.tool = super::super::Tool::Line;
+        editor.click(&vp, egui::pos2(100., 160.), false);
+        editor.click(&vp, egui::pos2(220., 160.), false);
+        assert!(
+            editor
+                .doc
+                .objects()
+                .iter()
+                .any(|o| matches!(o.kind, Kind::Line(..)))
+        );
+
+        // Polygon tool (interior + 3 edges)
+        editor.tool = super::super::Tool::Polygon(super::super::PolygonToolMode::InteriorAndEdges);
+        editor.click(&vp, egui::pos2(300., 220.), false);
+        editor.click(&vp, egui::pos2(420., 220.), false);
+        editor.click(&vp, egui::pos2(360., 320.), false);
+        editor.click(&vp, egui::pos2(300., 220.), false); // close by clicking 1st vertex
+        assert_eq!(
+            editor
+                .doc
+                .objects()
+                .iter()
+                .filter(|o| matches!(o.kind, Kind::Polygon(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            editor
+                .doc
+                .objects()
+                .iter()
+                .filter(|o| matches!(o.kind, Kind::Segment(..)))
+                .count(),
+            3
+        );
+
+        // Marker tool: click edge midpoint to add tick mark, click again to cycle
+        editor.tool = super::super::Tool::Marker;
+        editor.click(&vp, egui::pos2(360., 220.), false);
+        let tick_id = *editor.doc.selected.iter().next().unwrap();
+        assert!(matches!(
+            editor.doc.objects()[tick_id - 1].kind,
+            Kind::SegmentMarker { count: 1, .. }
+        ));
+        editor.click(&vp, egui::pos2(360., 220.), false);
+        assert!(matches!(
+            editor.doc.objects()[tick_id - 1].kind,
+            Kind::SegmentMarker { count: 2, .. }
+        ));
+
+        // Context-aware Select All for Segments
+        editor.tool = super::super::Tool::Segment;
+        editor.select_all_matching_tool();
+        assert_eq!(editor.doc.selected.len(), 3);
+
+        // Info tool opens inspector on clicked object
+        editor.show_inspector = false;
+        editor.tool = super::super::Tool::Info;
+        editor.click(&vp, egui::pos2(300., 220.), false);
+        assert!(editor.show_inspector);
+        assert_eq!(editor.doc.selected.len(), 1);
+
+        // Auto-label + reset sequence
+        editor.auto_label_selected();
+        assert_eq!(editor.next_label_index, 1);
+        editor.reset_next_label();
+        assert_eq!(editor.next_label_index, 0);
+
+        editor.doc.verify_roundtrip().unwrap();
     }
 }

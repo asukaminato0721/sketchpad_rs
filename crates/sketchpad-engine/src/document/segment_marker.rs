@@ -89,9 +89,7 @@ impl Document {
             .checked_sub(1)
             .and_then(|index| self.objects.get(index))
             .is_some_and(|object| {
-                !object.deleted
-                    && object.page == self.active_page
-                    && is_segment_kind(&object.kind)
+                !object.deleted && object.page == self.active_page && is_segment_kind(&object.kind)
             });
         if !valid_host {
             return Err("Segment markers require a live segment on this page".into());
@@ -162,8 +160,8 @@ impl Document {
         if !len_sq.is_finite() || len_sq <= 1e-12 {
             return false;
         }
-        let parameter = (((world.x - start.x) * dx + (world.y - start.y) * dy) / len_sq)
-            .clamp(0.05, 0.95);
+        let parameter =
+            (((world.x - start.x) * dx + (world.y - start.y) * dy) / len_sq).clamp(0.05, 0.95);
         match &mut self.objects.edit(id - 1).kind {
             Kind::SegmentMarker {
                 parameter: slot, ..
@@ -403,7 +401,12 @@ mod tests {
             final_doc.objects[angle - 1].kind,
             Kind::AngleMarker(_, _, _, 2)
         ));
-        assert!(final_doc.objects[angle - 1].angle_marker_style.unwrap().arrow);
+        assert!(
+            final_doc.objects[angle - 1]
+                .angle_marker_style
+                .unwrap()
+                .arrow
+        );
     }
 
     #[test]

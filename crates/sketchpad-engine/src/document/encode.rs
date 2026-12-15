@@ -251,11 +251,9 @@ impl Document {
         let bytes = self.patch_arrow_selectability(self.patch_iteration_properties(
             self.patch_sampled_image_properties(self.encode_core()?)?,
         )?)?;
-        self.encode_page_names(self.patch_active_page(
-            self.patch_measurement_precisions(
-                self.patch_segment_markers(self.patch_angle_marker_styles(bytes)?)?,
-            )?,
-        )?)
+        self.encode_page_names(self.patch_active_page(self.patch_measurement_precisions(
+            self.patch_segment_markers(self.patch_angle_marker_styles(bytes)?)?,
+        )?)?)
     }
     fn encode_core(&self) -> Result<Vec<u8>, String> {
         if !self.dirty {
