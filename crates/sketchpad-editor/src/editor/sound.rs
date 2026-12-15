@@ -79,7 +79,7 @@ impl Editor {
         self.sounds
             .playbacks
             .iter()
-            .any(|playback| playback.button == button)
+            .any(|playback| playback.button == button && !playback.player.empty())
     }
 
     pub(super) fn stop_sound_button(&mut self, button: usize) {
@@ -100,6 +100,9 @@ impl Editor {
     }
 
     pub(super) fn activate_sound_button(&mut self, button: usize) -> Result<(), String> {
+        self.sounds
+            .playbacks
+            .retain(|playback| !playback.player.empty());
         if self.sound_is_running(button) {
             self.stop_sound_button(button);
             self.status = format!("Stopped Sound button {button}");
@@ -140,7 +143,10 @@ impl Editor {
                 .expect("initialized audio output")
                 .mixer(),
         );
-        player.append(FunctionSound::new(self.doc.clone(), functions));
+        player.append(FunctionSound::new(
+            self.doc.clone_for_evaluation(),
+            functions,
+        ));
         self.sounds.playbacks.push(SoundPlayback { button, player });
         self.status = format!("Playing Sound button {button}");
         Ok(())

@@ -484,10 +484,10 @@ pub(crate) fn font_context(doc: &Document) -> egui::Context {
     for family in families {
         if let Some(data) =
             super::system_fonts::system_font(family.strip_prefix('@').unwrap_or(&family))
-                .and_then(|font| font.data())
+                .and_then(|font| font.data_arc())
         {
             let key = format!("system:{family}");
-            definitions.font_data.insert(key.clone(), Arc::new(data));
+            definitions.font_data.insert(key.clone(), data);
             let mut chain = vec![key];
             chain.extend(
                 definitions.families[&egui::FontFamily::Proportional]

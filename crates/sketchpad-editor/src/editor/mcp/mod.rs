@@ -241,18 +241,7 @@ impl Editor {
         );
         fields.insert(
             "children".into(),
-            json!(
-                self.doc
-                    .objects()
-                    .iter()
-                    .filter(|child| !child.deleted
-                        && self
-                            .doc
-                            .dependencies_of(child.id)
-                            .is_some_and(|parents| parents.contains(&id)))
-                    .map(|child| child.id)
-                    .collect::<Vec<_>>()
-            ),
+            json!(self.doc.direct_children_of(id, false)),
         );
         fields.insert(
             "position".into(),

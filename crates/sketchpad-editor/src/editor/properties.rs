@@ -230,20 +230,7 @@ impl Editor {
         let mut hidden = !object.visible;
         let mut arrow_selectable = object.arrow_selectable;
         let parents = self.doc.dependencies_of(id).unwrap_or_default();
-        let children = self
-            .doc
-            .objects()
-            .iter()
-            .filter(|candidate| {
-                !candidate.deleted
-                    && candidate.page == self.doc.active_page
-                    && self
-                        .doc
-                        .dependencies_of(candidate.id)
-                        .is_some_and(|parents| parents.contains(&id))
-            })
-            .map(|candidate| candidate.id)
-            .collect::<Vec<_>>();
+        let children = self.doc.direct_children_of(id, true);
         let parent_labels = parents
             .iter()
             .map(|&parent| (parent, object_description(&self.doc, parent)))

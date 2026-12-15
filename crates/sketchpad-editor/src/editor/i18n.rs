@@ -98,15 +98,19 @@ fn catalog() -> &'static BTreeMap<String, String> {
     })
 }
 
-fn templates() -> &'static Vec<(&'static String, &'static String)> {
-    static TEMPLATES: OnceLock<Vec<(&String, &String)>> = OnceLock::new();
+fn templates() -> &'static Vec<(&'static str, &'static String, &'static String)> {
+    static TEMPLATES: OnceLock<Vec<(&'static str, &'static String, &'static String)>> =
+        OnceLock::new();
     TEMPLATES.get_or_init(|| {
         let mut entries: Vec<_> = catalog()
             .iter()
-            .filter(|(key, _)| key.contains('{'))
+            .filter_map(|(key, value)| {
+                let open = key.find('{')?;
+                Some((&key[..open], key, value))
+            })
             .collect();
         // Prefer specific messages over broad prefixes such as "Page {}".
-        entries.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+        entries.sort_by_key(|(_, key, _)| std::cmp::Reverse(key.len()));
         entries
     })
 }
@@ -121,7 +125,10 @@ pub(super) fn tr(text: impl AsRef<str>) -> String {
     if let Some(translated) = catalog().get(text) {
         return translated.clone();
     }
-    for (source, translated) in templates() {
+    for &(prefix, source, translated) in templates() {
+        if !text.starts_with(prefix) {
+            continue;
+        }
         if let Some(result) = translate_template(source, translated, text) {
             return result;
         }
@@ -132,7 +139,9 @@ pub(super) fn tr(text: impl AsRef<str>) -> String {
 fn translate_template(source: &str, translated: &str, text: &str) -> Option<String> {
     let mut rest = text;
     let mut template = source;
-    let mut values = Vec::new();
+    let mut stack_values = [("", ""); 8];
+    let mut stack_len = 0usize;
+    let mut heap_values: Vec<(&str, &str)> = Vec::new();
     while let Some(open) = template.find('{') {
         rest = rest.strip_prefix(&template[..open])?;
         let close = template[open..].find('}')? + open;
@@ -144,13 +153,26 @@ fn translate_template(source: &str, translated: &str, text: &str) -> Option<Stri
         } else {
             rest.find(literal)?
         };
-        values.push((key, &rest[..end]));
+        if stack_len < stack_values.len() && heap_values.is_empty() {
+            stack_values[stack_len] = (key, &rest[..end]);
+            stack_len += 1;
+        } else {
+            if heap_values.is_empty() {
+                heap_values.extend_from_slice(&stack_values[..stack_len]);
+            }
+            heap_values.push((key, &rest[..end]));
+        }
         rest = &rest[end..];
     }
     if rest != template {
         return None;
     }
-    let mut output = String::new();
+    let values: &[(&str, &str)] = if heap_values.is_empty() {
+        &stack_values[..stack_len]
+    } else {
+        &heap_values
+    };
+    let mut output = String::with_capacity(translated.len() + text.len());
     let mut remaining = translated;
     let mut anonymous = 0;
     while let Some(open) = remaining.find('{') {

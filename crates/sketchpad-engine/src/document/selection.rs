@@ -231,6 +231,38 @@ impl Document {
         }
         Some(dependencies)
     }
+
+    pub fn direct_children_of(&self, id: usize, active_page_only: bool) -> Vec<usize> {
+        if let Ok(program) = self.objects.dependency_program() {
+            return program
+                .index()
+                .reverse
+                .get(&id)
+                .map(|dependents| {
+                    dependents
+                        .iter()
+                        .copied()
+                        .filter(|&child| {
+                            self.objects.get(child.saturating_sub(1)).is_some_and(|o| {
+                                !o.deleted && (!active_page_only || o.page == self.active_page)
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        self.objects
+            .iter()
+            .filter(|candidate| {
+                !candidate.deleted
+                    && (!active_page_only || candidate.page == self.active_page)
+                    && self
+                        .dependencies_of(candidate.id)
+                        .is_some_and(|parents| parents.contains(&id))
+            })
+            .map(|candidate| candidate.id)
+            .collect()
+    }
     fn copy_has_selected_ancestor(&self, root: usize) -> Result<bool, String> {
         let mut stack = self
             .dependencies_of(root)

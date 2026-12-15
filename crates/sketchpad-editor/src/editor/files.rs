@@ -7,36 +7,37 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn pdf_from_svg(svg: &str) -> Result<Vec<u8>, String> {
-    let path = temporary_pdf_path("convert");
-    let result = (|| -> Result<Vec<u8>, String> {
-        let mut process = Command::new("rsvg-convert")
-            .arg("--format=pdf")
-            .arg(format!("--output={}", path.display()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        process
-            .stdin
-            .take()
-            .ok_or("Missing PDF converter stdin")?
-            .write_all(svg.as_bytes())
-            .map_err(|error| error.to_string())?;
-        let output = process
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        let pdf = std::fs::read(&path).map_err(|error| error.to_string())?;
-        if !pdf.starts_with(b"%PDF-") {
-            return Err("PDF converter returned invalid output".into());
-        }
-        Ok(pdf)
-    })();
-    let _ = std::fs::remove_file(path);
-    result
+    let temp = tempfile::Builder::new()
+        .prefix("sketchpad-convert-")
+        .suffix(".pdf")
+        .tempfile()
+        .map_err(|error| error.to_string())?;
+    let path = temp.path();
+    let mut process = Command::new("rsvg-convert")
+        .arg("--format=pdf")
+        .arg(format!("--output={}", path.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    process
+        .stdin
+        .take()
+        .ok_or("Missing PDF converter stdin")?
+        .write_all(svg.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let output = process
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let pdf = std::fs::read(path).map_err(|error| error.to_string())?;
+    if !pdf.starts_with(b"%PDF-") {
+        return Err("PDF converter returned invalid output".into());
+    }
+    Ok(pdf)
 }
 
 fn png_from_svg(svg: &str) -> Result<Vec<u8>, String> {
@@ -84,16 +85,6 @@ impl PageSetup {
             PaperSize::Letter => "Letter",
         }
     }
-}
-fn temporary_pdf_path(purpose: &str) -> PathBuf {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "sketchpad-{purpose}-{}-{unique}.pdf",
-        std::process::id()
-    ))
 }
 
 impl Editor {
@@ -319,12 +310,20 @@ impl Editor {
         let tool_folder = self.tool_folder.take();
         let preferences = self.preferences;
         let language = self.language;
+        let font_definitions = std::mem::take(&mut self.font_definitions);
+        let font_context = self.font_context.take();
+        let font_definitions_applied = self.font_definitions_applied;
+        let loaded_fonts = std::mem::take(&mut self.loaded_fonts);
         *self = Self::new(document);
         self.language = language;
         self.clipboard = clipboard;
         self.tool_folder = tool_folder;
         self.preferences = preferences;
         self.preferences_draft = preferences;
+        self.font_definitions = font_definitions;
+        self.font_context = font_context;
+        self.font_definitions_applied = font_definitions_applied;
+        self.loaded_fonts = loaded_fonts;
         self.sync_document_preferences();
     }
     /// Discard state tied to the object numbers from the previous document table.
@@ -454,13 +453,23 @@ impl Editor {
             }
             return;
         }
-        let path = temporary_pdf_path("print");
-        if let Err(error) = std::fs::write(&path, pdf) {
+        let mut temp_file = match tempfile::Builder::new()
+            .prefix("sketchpad-print-")
+            .suffix(".pdf")
+            .tempfile()
+        {
+            Ok(file) => file,
+            Err(error) => {
+                self.status = format!("Print failed: {error}");
+                return;
+            }
+        };
+        if let Err(error) = temp_file.write_all(&pdf) {
             self.status = format!("Print failed: {error}");
             return;
         }
-        let result = Command::new("lp").arg(&path).output();
-        let _ = std::fs::remove_file(&path);
+        let result = Command::new("lp").arg(temp_file.path()).output();
+        drop(temp_file);
         self.status = match result {
             Ok(output) if output.status.success() => {
                 String::from_utf8_lossy(&output.stdout).trim().to_owned()

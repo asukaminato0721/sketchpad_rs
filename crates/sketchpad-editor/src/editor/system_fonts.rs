@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 // The first match respects the user's locale for shared Han glyphs. The language
 // matches also cover systems with separate Chinese, Japanese, and Korean fonts.
@@ -46,58 +47,116 @@ impl SystemFont {
         })
     }
 
-    pub(crate) fn data(&self) -> Option<egui::FontData> {
-        let bytes = std::fs::read(&self.path).ok()?;
-        let mut data = egui::FontData::from_owned(bytes);
-        data.index = self.index;
-        Some(data)
+    pub(crate) fn data_arc(&self) -> Option<Arc<egui::FontData>> {
+        static DATA_CACHE: OnceLock<Mutex<HashMap<SystemFont, Option<Arc<egui::FontData>>>>> =
+            OnceLock::new();
+        let cache = DATA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(cached) = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(self)
+            .cloned()
+        {
+            return cached;
+        }
+        let loaded = std::fs::read(&self.path).ok().map(|bytes| {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = self.index;
+            Arc::new(data)
+        });
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.clone(), loaded.clone());
+        loaded
     }
 }
 
 pub(crate) fn system_font(lookup: &str) -> Option<SystemFont> {
-    let output = Command::new("fc-match")
-        .arg("-f")
-        .arg("%{file}\n%{index}\n")
-        .arg("--")
-        .arg(lookup)
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let _ = lookup;
         return None;
     }
-    SystemFont::from_match(std::str::from_utf8(&output.stdout).ok()?)
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        static MATCH_CACHE: OnceLock<Mutex<HashMap<String, Option<SystemFont>>>> = OnceLock::new();
+        let cache = MATCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(cached) = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(lookup)
+            .cloned()
+        {
+            return cached;
+        }
+        let matched = Command::new("fc-match")
+            .arg("-f")
+            .arg("%{file}\n%{index}\n")
+            .arg("--")
+            .arg(lookup)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                std::str::from_utf8(&output.stdout)
+                    .ok()
+                    .and_then(SystemFont::from_match)
+            });
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(lookup.to_owned(), matched.clone());
+        matched
+    }
 }
 
-fn append_fallback(fonts: &mut egui::FontDefinitions, key: String, data: egui::FontData) {
-    fonts.font_data.insert(key.clone(), Arc::new(data));
+fn append_fallback(fonts: &mut egui::FontDefinitions, key: String, data: Arc<egui::FontData>) {
+    fonts.font_data.insert(key.clone(), data);
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         fonts.families.entry(family).or_default().push(key.clone());
     }
 }
 
+fn bundled_cjk_font() -> Arc<egui::FontData> {
+    static BUNDLED: OnceLock<Arc<egui::FontData>> = OnceLock::new();
+    Arc::clone(BUNDLED.get_or_init(|| {
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../../assets/fonts/NotoSansCJKsc-Regular.otf"
+        )))
+    }))
+}
+
 fn add_bundled_cjk_fallback(fonts: &mut egui::FontDefinitions) {
     // Keep this in the executable. Windows installations need neither
     // fontconfig nor an installed Chinese language pack to display the UI.
-    append_fallback(
-        fonts,
-        "bundled:NotoSansCJKsc".into(),
-        egui::FontData::from_static(include_bytes!(
-            "../../../../assets/fonts/NotoSansCJKsc-Regular.otf"
-        )),
-    );
+    append_fallback(fonts, "bundled:NotoSansCJKsc".into(), bundled_cjk_font());
+}
+
+fn cached_system_cjk_fallbacks() -> &'static [(String, Arc<egui::FontData>)] {
+    static CJK_CACHE: OnceLock<Vec<(String, Arc<egui::FontData>)>> = OnceLock::new();
+    CJK_CACHE.get_or_init(|| {
+        let mut seen = HashSet::new();
+        let mut resolved = Vec::new();
+        for pattern in CJK_PATTERNS {
+            let Some(font) = system_font(pattern) else {
+                continue;
+            };
+            if !seen.insert(font.clone()) {
+                continue;
+            }
+            let Some(data) = font.data_arc() else {
+                continue;
+            };
+            resolved.push((format!("cjk:{pattern}"), data));
+        }
+        resolved
+    })
 }
 
 pub(crate) fn add_cjk_fallbacks(fonts: &mut egui::FontDefinitions) {
-    let mut seen = HashSet::new();
-    for pattern in CJK_PATTERNS {
-        let Some(font) = system_font(pattern) else {
-            continue;
-        };
-        if !seen.insert(font.clone()) {
-            continue;
-        }
-        let Some(data) = font.data() else { continue };
-        append_fallback(fonts, format!("cjk:{pattern}"), data);
+    for (key, data) in cached_system_cjk_fallbacks() {
+        append_fallback(fonts, key.clone(), Arc::clone(data));
     }
     add_bundled_cjk_fallback(fonts);
 }
@@ -121,7 +180,7 @@ mod tests {
         let mut fonts = egui::FontDefinitions::default();
         let original = fonts.families.clone();
         let data = fonts.font_data.values().next().unwrap().as_ref().clone();
-        append_fallback(&mut fonts, "test-cjk".into(), data);
+        append_fallback(&mut fonts, "test-cjk".into(), Arc::new(data));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             let chain = &fonts.families[&family];
             assert_eq!(&chain[..chain.len() - 1], original[&family]);

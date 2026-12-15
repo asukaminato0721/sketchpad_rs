@@ -2,8 +2,8 @@ use super::Editor;
 use crate::render::system_fonts::{add_cjk_fallbacks, system_font};
 use std::sync::Arc;
 
-pub(crate) fn system_font_data(family: &str) -> Option<egui::FontData> {
-    system_font(family.strip_prefix('@').unwrap_or(family)).and_then(|font| font.data())
+pub(crate) fn system_font_data(family: &str) -> Option<Arc<egui::FontData>> {
+    system_font(family.strip_prefix('@').unwrap_or(family)).and_then(|font| font.data_arc())
 }
 
 impl Editor {
@@ -37,9 +37,7 @@ impl Editor {
                 continue;
             };
             let key = format!("system:{family}");
-            self.font_definitions
-                .font_data
-                .insert(key.clone(), Arc::new(data));
+            self.font_definitions.font_data.insert(key.clone(), data);
             let mut chain = vec![key];
             if let Some(fallbacks) = self
                 .font_definitions

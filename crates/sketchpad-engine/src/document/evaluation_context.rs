@@ -322,7 +322,7 @@ impl Document {
     // Read-only evaluation needs construction and presentation state, but never
     // undo history. Copying history here would make every frame more expensive
     // after each drag, even though the construction size had not changed.
-    pub(super) fn clone_for_evaluation(&self) -> Self {
+    pub fn clone_for_evaluation(&self) -> Self {
         Self {
             objects: self.objects.clone(),
             path: self.path.clone(),

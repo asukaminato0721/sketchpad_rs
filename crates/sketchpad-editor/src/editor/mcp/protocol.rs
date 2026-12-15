@@ -76,12 +76,12 @@ impl Session {
                     "Initialize the session before calling tools",
                 ));
             }
-            "tools/list" => tool_list(),
+            "tools/list" => cached_tool_list().clone(),
             "tools/call" => {
                 let Some(name) = params["name"].as_str() else {
                     return Some(error(id, -32602, "tools/call requires a tool name"));
                 };
-                if !tool_list()["tools"]
+                if !cached_tool_list()["tools"]
                     .as_array()
                     .expect("tool definitions")
                     .iter()
@@ -110,6 +110,11 @@ impl Session {
         };
         Some(json!({"jsonrpc":"2.0", "id":id,"result":result}))
     }
+}
+
+fn cached_tool_list() -> &'static Value {
+    static TOOLS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(tool_list)
 }
 
 pub(super) fn serve(
