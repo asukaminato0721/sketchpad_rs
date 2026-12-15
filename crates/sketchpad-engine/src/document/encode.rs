@@ -124,7 +124,7 @@ impl Document {
     }
     fn encode_core(&self) -> Result<Vec<u8>, String> {
         if !self.dirty {
-            return Ok(self.original.clone());
+            return Ok(self.original.to_vec());
         }
         if self.image_read_only || (self.partial_view && self.page_count == 1) {
             return self.encode_existing_state();
@@ -148,7 +148,7 @@ impl Document {
         }
         self.can_save()?;
         let rs = records(&self.original)?;
-        let mut out = self.original.clone();
+        let mut out = self.original.to_vec();
         if let Some(record) = document_records(&rs).find(|record| record.kind == 0x273a) {
             if record.data.len() != 2 {
                 return Err("Invalid angle-unit record".into());

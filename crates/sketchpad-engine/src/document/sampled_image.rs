@@ -206,7 +206,7 @@ impl SampledImageEvaluator {
             &[vec![definition.output]],
             &definition.carried,
         )?;
-        let mut sample = Box::new(document.clone());
+        let mut sample = Box::new(document.clone_for_evaluation());
         sample.freeze_scoped_evaluation_inputs(document, &external)?;
         sample.inherit_evaluation_seeds(document)?;
         Some(Self {

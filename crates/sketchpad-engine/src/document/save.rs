@@ -58,7 +58,7 @@ impl Document {
             self.sampling_plans = Default::default();
             self.last_moved_object = None;
         }
-        self.original = data;
+        self.original = std::sync::Arc::from(data);
         self.merge_aliases.clear();
         self.run_font_families.clear();
         self.source_count = self.objects.len();

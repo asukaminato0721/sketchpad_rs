@@ -220,7 +220,7 @@ fn imported_picture_moves_undoes_and_survives_save() {
     let vector_start = document.add(Kind::Free(Point { x: 10., y: 20. }));
     let vector_end = document.add(Kind::Free(Point { x: 15., y: 12. }));
     let translated = document.add(Kind::Image {
-        png: png.to_vec(),
+        png: std::sync::Arc::from(png.as_slice()),
         placement: ImagePlacement::Transformed(
             TransformDefinition::new(
                 image,
@@ -243,7 +243,7 @@ fn imported_picture_moves_undoes_and_survives_save() {
         vec![image, vector_start, vector_end]
     );
     let scaled = document.add(Kind::Image {
-        png: png.to_vec(),
+        png: std::sync::Arc::from(png.as_slice()),
         placement: ImagePlacement::Transformed(
             TransformDefinition::new(
                 image,

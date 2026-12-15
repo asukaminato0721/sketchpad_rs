@@ -649,7 +649,7 @@ impl Document {
                 }
                 if o.id <= self.source_count && !self.image_read_only {
                     let source = ImageFile::parse(&self.original)?;
-                    if source.png() != png {
+                    if source.png() != png.as_ref() {
                         return Err("Replacing a saved picture's PNG is not supported".into());
                     }
                 }

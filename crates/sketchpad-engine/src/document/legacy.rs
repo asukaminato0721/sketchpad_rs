@@ -84,14 +84,14 @@ impl Document {
         {
             return Err("Legacy upgrade changed the supported object graph".into());
         }
-        let mut expected = self.clone();
+        let mut expected = self.clone_for_evaluation();
         for mut object in expected.objects.iter_mut() {
             if object.kind.is_filled_region() && object.interior_order.is_none() {
                 object.interior_order = Some(0);
             }
         }
         expected.validate_reparsed_document(&reparsed)?;
-        self.original = upgraded;
+        self.original = std::sync::Arc::from(upgraded);
         self.measurement_names = reparsed.measurement_names;
         self.objects = reparsed.objects;
         self.marked_coordinate_system = reparsed.marked_coordinate_system;

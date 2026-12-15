@@ -1,6 +1,16 @@
 use super::{Document, DocumentSnapshot, Object, ObjectStore};
+use std::sync::Arc;
+
+const MAX_UNDO_HISTORY: usize = 256;
 
 impl Document {
+    fn push_undo_snapshot(undo: &mut Vec<DocumentSnapshot>, snapshot: DocumentSnapshot) {
+        if undo.len() >= MAX_UNDO_HISTORY {
+            let excess = undo.len() + 1 - MAX_UNDO_HISTORY;
+            undo.drain(..excess);
+        }
+        undo.push(snapshot);
+    }
     pub fn objects(&self) -> &ObjectStore {
         &self.objects
     }
@@ -19,7 +29,7 @@ impl Document {
         &mut self,
         edit: impl FnOnce(&mut Document) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut candidate = self.clone();
+        let mut candidate = self.clone_for_evaluation();
         candidate.refresh_measurement_names();
         candidate.history_suspended = true;
         candidate.dirty = true;
@@ -27,19 +37,23 @@ impl Document {
         candidate.history_suspended = self.history_suspended;
         if !self.history_suspended {
             let mut snapshot = self.snapshot();
-            if candidate.original != self.original
+            if (!Arc::ptr_eq(&candidate.original, &self.original)
+                && candidate.original != self.original)
                 || candidate.source_count != self.source_count
                 || candidate.image_read_only != self.image_read_only
             {
                 snapshot.source = Some((
-                    self.original.clone(),
+                    Arc::clone(&self.original),
                     self.source_count,
                     self.image_read_only,
                 ));
             }
-            candidate.undo = self.undo.clone();
-            candidate.undo.push(snapshot);
+            candidate.undo = std::mem::take(&mut self.undo);
+            Self::push_undo_snapshot(&mut candidate.undo, snapshot);
             candidate.redo.clear();
+        } else {
+            candidate.undo = std::mem::take(&mut self.undo);
+            candidate.redo = std::mem::take(&mut self.redo);
         }
         candidate.dirty = true;
         *self = candidate;
@@ -127,7 +141,8 @@ impl Document {
         if self.history_suspended {
             return;
         }
-        self.undo.push(self.snapshot());
+        let snapshot = self.snapshot();
+        Self::push_undo_snapshot(&mut self.undo, snapshot);
         self.redo.clear();
     }
     pub(super) fn checkpoint_structure(&mut self) {
@@ -138,11 +153,11 @@ impl Document {
         }
         let mut snapshot = self.snapshot();
         snapshot.source = Some((
-            self.original.clone(),
+            Arc::clone(&self.original),
             self.source_count,
             self.image_read_only,
         ));
-        self.undo.push(snapshot);
+        Self::push_undo_snapshot(&mut self.undo, snapshot);
         self.redo.clear();
     }
     pub fn undo(&mut self) {

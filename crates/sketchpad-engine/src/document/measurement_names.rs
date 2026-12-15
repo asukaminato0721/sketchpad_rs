@@ -173,6 +173,7 @@ impl Document {
             }
         }
         let entries = super::records::records(&prepared.original)?;
+        let mut original = prepared.original.to_vec();
         let mut page = None;
         for record in super::embedded_tools::document_records(&entries) {
             if record.kind == 0x03e8 {
@@ -181,12 +182,13 @@ impl Document {
             if record.kind == 0x0967
                 && let Some((page, next)) = page.and_then(|p| counters.get(&p).map(|&n| (p, n)))
             {
-                let counter = measurement_name_counter(&prepared.original, page)
+                let counter = measurement_name_counter(&original, page)
                     .ok_or("Invalid measurement name counter")?;
-                prepared.original[record.data.start + 2..record.data.start + 6]
+                original[record.data.start + 2..record.data.start + 6]
                     .copy_from_slice(&counter.max(next).to_le_bytes());
             }
         }
+        prepared.original = std::sync::Arc::from(original);
         Ok(Some(prepared))
     }
 }

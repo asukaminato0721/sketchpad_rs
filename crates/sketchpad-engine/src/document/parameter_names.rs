@@ -76,7 +76,9 @@ impl Document {
         for (id, group) in changes {
             self.objects.edit(id - 1).kind = Kind::Parameter(group);
         }
-        self.original[location..location + 4].copy_from_slice(&next.to_le_bytes());
+        let mut original = self.original.to_vec();
+        original[location..location + 4].copy_from_slice(&next.to_le_bytes());
+        self.original = std::sync::Arc::from(original);
         self.dirty = true;
         Ok(())
     }

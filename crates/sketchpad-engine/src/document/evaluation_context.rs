@@ -365,7 +365,7 @@ impl Document {
     /// construction. Serialization and document history ignore this value.
     pub fn set_transient_point_position(&mut self, id: usize, point: Point) -> bool {
         if self.evaluation_context.is_none() {
-            let mut original = self.clone();
+            let mut original = self.clone_for_evaluation();
             original.evaluation_context = None;
             self.evaluation_context =
                 Some(Shared::new(EvaluationContext::new(Shared::new(original))));

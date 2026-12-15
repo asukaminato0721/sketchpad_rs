@@ -700,7 +700,7 @@ impl Live {
         }
         if !self.rewired.borrow().is_empty() || !self.refreshed.borrow().is_empty() {
             let revision = self.topology_revision.get() + 1;
-            let required_height = (nodes.len() + revision as usize + 8).next_power_of_two();
+            let required_height = (nodes.len() + 16).next_power_of_two();
             if required_height > self.height_limit.get() {
                 self.state.set_max_height_allowed(required_height);
                 self.height_limit.set(required_height);

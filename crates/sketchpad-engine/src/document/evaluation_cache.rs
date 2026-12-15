@@ -52,13 +52,19 @@ impl EvaluationCache {
             return result;
         };
         let old = previous.unwrap();
-        if changed.is_empty()
-            && doc.selected == old.selected
-            && doc.path == old.path
-            && doc.dirty == old.dirty
-            && doc.last_moved_object == old.last_moved_object
-        {
-            return old.clone();
+        if changed.is_empty() {
+            if doc.selected == old.selected
+                && doc.path == old.path
+                && doc.dirty == old.dirty
+                && doc.last_moved_object == old.last_moved_object
+            {
+                return old.clone();
+            }
+            let mut snapshot = doc.clone_for_evaluation();
+            snapshot.evaluation_context = old.evaluation_context.clone();
+            let result = Arc::new(EvaluatedDocument(snapshot));
+            self.previous = Some(result.clone());
+            return result;
         }
         let update = if let Some(plan) = self.updates.get(&changed) {
             plan.clone()
@@ -83,7 +89,7 @@ impl EvaluationCache {
 // Object edits are handled by the dependency graph. Changes outside that graph
 // conservatively rebuild values, including file replacement and page settings.
 fn same_environment(a: &Document, b: &Document) -> bool {
-    a.original == b.original
+    (Arc::ptr_eq(&a.original, &b.original) || a.original == b.original)
         && a.active_page == b.active_page
         && a.page_count == b.page_count
         && a.partial_view == b.partial_view
@@ -100,12 +106,6 @@ fn same_environment(a: &Document, b: &Document) -> bool {
         && a.merge_aliases == b.merge_aliases
         && a.measurement_names == b.measurement_names
         && a.run_font_families == b.run_font_families
-        && a.object_color_defaults == b.object_color_defaults
-        && a.object_style_defaults == b.object_style_defaults
-        && a.measurement_precision_defaults == b.measurement_precision_defaults
-        && a.new_polygon_opacity == b.new_polygon_opacity
-        && a.randomize_interior_colors == b.randomize_interior_colors
-        && a.interior_color_cursor == b.interior_color_cursor
         && a.custom_transform_definitions == b.custom_transform_definitions
 }
 

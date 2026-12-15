@@ -276,7 +276,7 @@ fn multi_page_presentation_buttons_use_page_local_actions() {
         None,
     )
     .unwrap();
-    assert_eq!(clicked.encode().unwrap(), clicked.original);
+    assert_eq!(clicked.encode().unwrap().as_slice(), &*clicked.original);
     assert!(clicked.objects[0].visible);
     assert!(!clicked.objects[1].visible);
     assert!(!clicked.objects[2].visible);
@@ -290,8 +290,8 @@ fn multi_page_presentation_buttons_use_page_local_actions() {
     )
     .unwrap();
     assert_eq!(
-        sequential_clicked.encode().unwrap(),
-        sequential_clicked.original
+        sequential_clicked.encode().unwrap().as_slice(),
+        &*sequential_clicked.original
     );
     assert_eq!(
         sequential_clicked
@@ -352,7 +352,7 @@ fn multi_page_clear_remaps_action_buttons_and_dependents() {
         None,
     )
     .unwrap();
-    assert_eq!(clicked.encode().unwrap(), clicked.original);
+    assert_eq!(clicked.encode().unwrap().as_slice(), &*clicked.original);
     assert_eq!(clicked.objects.len(), 7);
     assert!(clicked.objects[0].visible);
     assert!(!clicked.objects[1].visible);

@@ -1966,7 +1966,7 @@ impl Document {
         let mut value = group.value();
         // Bound functions and their numeric predecessors must see the mapped
         // parameter at each step, while the source document remains unchanged.
-        let mut sample = self.clone();
+        let mut sample = self.clone_for_evaluation();
         let mut mapped_parameter = group.clone();
         let mut next_value = || {
             if !mapped_parameter.set_evaluation_value(value) {

@@ -275,7 +275,7 @@ impl SampledMappedEvaluator {
             doc.objects[d.path - 1].page,
             d.output,
         ) {
-            Some(PathGeometry::Curve(Box::new(doc.clone()), d.path))
+            Some(PathGeometry::Curve(Box::new(doc.clone_for_evaluation()), d.path))
         } else {
             doc.arc_geometry(d.path)
                 .map(|(c, r, a, s, y)| PathGeometry::Arc(c, r, a, s, y))
@@ -286,7 +286,7 @@ impl SampledMappedEvaluator {
         }
         .unwrap_or(PathGeometry::Undefined);
         let external = doc.mapped_external_inputs(&[d.seed], &[vec![d.output]], &d.carried)?;
-        let mut sample = Box::new(doc.clone());
+        let mut sample = Box::new(doc.clone_for_evaluation());
         sample.freeze_scoped_evaluation_inputs(doc, &external)?;
         // The local path seed is replaced at each sample. Other substitutions
         // established by an enclosing mapping still belong to this caller.

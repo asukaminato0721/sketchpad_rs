@@ -510,7 +510,7 @@ pub enum Kind {
     },
     Free(Point),
     Image {
-        png: Vec<u8>,
+        png: std::sync::Arc<[u8]>,
         placement: ImagePlacement,
     },
     /// A live view of an imported picture clipped to a polygon.
@@ -865,7 +865,7 @@ pub struct DocumentSnapshot {
     active_page: usize,
     safe_structure: bool,
     partial_view: bool,
-    source: Option<(Vec<u8>, usize, bool)>,
+    source: Option<(std::sync::Arc<[u8]>, usize, bool)>,
 }
 #[derive(Clone, Debug)]
 pub struct Document {
@@ -893,7 +893,7 @@ pub struct Document {
     measurement_names: BTreeMap<usize, u32>,
     evaluation_context: Option<std::sync::Arc<evaluation_context::EvaluationContext>>,
     sampling_plans: sampling_plan::SamplingPlans,
-    original: Vec<u8>,
+    original: std::sync::Arc<[u8]>,
     run_font_families: Vec<String>,
     source_count: usize,
     last_moved_object: Option<usize>,

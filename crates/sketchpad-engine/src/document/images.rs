@@ -42,7 +42,7 @@ impl Document {
             .map_err(|error| format!("PNG pixels cannot be decoded: {error}"))?;
         ImageFile::independent_from_png(png, [1., 0., at.x, 0., 1., at.y])?;
         Ok(self.add(Kind::Image {
-            png: png.to_vec(),
+            png: std::sync::Arc::from(png),
             placement: ImagePlacement::Independent([1., 0., at.x, 0., 1., at.y]),
         }))
     }

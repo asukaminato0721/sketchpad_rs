@@ -66,18 +66,25 @@ fn iteration_definition_matches(data: &[u8], columns: u16, branches: u32) -> boo
         && data[20..24] == [0; 4]
 }
 
+#[inline]
+fn local_ref_u32(id: usize, page_base: usize) -> u32 {
+    id.checked_sub(page_base)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(u32::MAX)
+}
+
 fn transformed_image_png(
     objects: &[Object],
     page: usize,
     id: usize,
     limit: usize,
-) -> Option<&Vec<u8>> {
+) -> Option<&std::sync::Arc<[u8]>> {
     let mut current = id;
     loop {
         if current == 0 || current >= limit {
             return None;
         }
-        let object = objects.get(current - 1)?;
+        let object = current.checked_sub(1).and_then(|index| objects.get(index))?;
         if object.deleted || object.page != page {
             return None;
         }
@@ -481,6 +488,7 @@ impl Document {
                 return Err(format!("Invalid object header at {:#x}", rs[i].start));
             }
             let header_offset = rs[i].data.start;
+            let group_start_idx = i;
             let group_start = rs[i].start;
             let is_image = image_file
                 .as_ref()
@@ -979,12 +987,11 @@ impl Document {
             if i == rs.len() {
                 return Err("Unterminated object group".into());
             }
-            let empty_arrow_marker = rs.iter().find(|record| {
-                record.start > group_start
-                    && record.start < rs[i].start
-                    && record.kind == 0x232e
-                    && record.data.is_empty()
-            });
+            let group_records = &rs[group_start_idx..=i];
+            let inner_group_records = &rs[group_start_idx + 1..i];
+            let empty_arrow_marker = inner_group_records
+                .iter()
+                .find(|record| record.kind == 0x232e && record.data.is_empty());
             let arrow_selectable = empty_arrow_marker.is_none();
             let semantic_group_storage = empty_arrow_marker.map(|marker| {
                 let mut group = b[group_start..marker.start].to_vec();
@@ -1012,11 +1019,9 @@ impl Document {
                 .then_some(semantic_group)
                 .and_then(|bytes| LinkPageButtonGroup::parse(bytes).ok());
             if code == 0
-                && rs.iter().any(|record| {
-                    record.start >= group_start
-                        && record.start < rs[i].start
-                        && record.kind == 0x0906
-                })
+                && rs[group_start_idx..i]
+                    .iter()
+                    .any(|record| record.kind == 0x0906)
                 && link_url_group.is_none()
                 && link_page_group.is_none()
             {
@@ -1179,10 +1184,7 @@ impl Document {
                         })
                 }
                 && {
-                    let group = rs
-                        .iter()
-                        .filter(|record| record.start >= group_start && record.start <= rs[i].start)
-                        .collect::<Vec<_>>();
+                    let group = group_records;
                     let kinds = group.iter().map(|record| record.kind).collect::<Vec<_>>();
                     let layout = matches!(
                         kinds.as_slice(),
@@ -1230,10 +1232,7 @@ impl Document {
                 if !segment_host && !arrow_host {
                     return None;
                 }
-                let group = rs
-                    .iter()
-                    .filter(|record| record.start >= group_start && record.start <= rs[i].start)
-                    .collect::<Vec<_>>();
+                let group = group_records;
                 let layout = group
                     .iter()
                     .map(|record| (record.kind, record.data.len()))
@@ -1314,11 +1313,9 @@ impl Document {
             let kind = if let Some(input) = tool_input {
                 if !refs.is_empty()
                     || constraint_payload.is_some()
-                    || rs.iter().any(|record| {
-                        record.start > group_start
-                            && record.start < rs[i].start
-                            && record.kind == 0x07d2
-                    })
+                    || inner_group_records
+                        .iter()
+                        .any(|record| record.kind == 0x07d2)
                 {
                     return Err("Tool input placeholder must not have dependencies".into());
                 }
@@ -1340,10 +1337,7 @@ impl Document {
                 } else if input.kind() == Some(EmbeddedToolInputKind::AngleParameter) {
                     super::tool_inputs::angle_parameter_given_layout(semantic_group)?;
                 } else if input.kind().is_some() {
-                    let body: Vec<_> = rs
-                        .iter()
-                        .filter(|record| record.start > group_start && record.start < rs[i].start)
-                        .collect();
+                    let body = inner_group_records;
                     if body
                         .iter()
                         .any(|record| !matches!(record.kind, 0x0899 | 0x07d5 | 0x07d8))
@@ -1396,12 +1390,12 @@ impl Document {
                             && group.sources()
                                 == refs
                                     .iter()
-                                    .map(|id| (*id - page_base) as u32)
+                                    .map(|id| local_ref_u32(*id, page_base))
                                     .collect::<Vec<_>>()
                             && group.source_kinds().is_ok_and(|kinds| {
                                 kinds.len() == refs.len()
                                     && refs.iter().zip(kinds).all(|(id, kind)| {
-                                        objects.get(id - 1).is_some_and(|object| match kind {
+                                        id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| match kind {
                                             crate::table_records::CalculationSourceKind::Numeric => {
                                                 object.kind.numeric_unit().is_some()
                                                     || matches!(
@@ -1444,12 +1438,12 @@ impl Document {
                         if objects
                             .get(start - 1)
                             .is_some_and(|o| is_point_kind(&o.kind))
-                            && objects.get(end - 1).is_some_and(|o| is_point_kind(&o.kind)) =>
+                            && end.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind)) =>
                     {
                         Kind::GraphAxis(start, end, axis)
                     }
                     GraphObject::CircleAxis { circle, axis }
-                        if objects.get(circle - 1).is_some_and(|o| o.kind.is_circle()) =>
+                        if circle.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_circle()) =>
                     {
                         Kind::CircleAxis(circle, axis)
                     }
@@ -1470,7 +1464,7 @@ impl Document {
                         x_axis,
                         step,
                         independent,
-                    } if objects.get(x_axis - 1).is_some_and(|o| {
+                    } if x_axis.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                         matches!(o.kind, Kind::DistanceAxis(_, _, 1 | 0x1_0001))
                     }) =>
                     {
@@ -1481,23 +1475,23 @@ impl Document {
                         y_axis,
                         form,
                         dotted,
-                    } if (objects.get(x_axis - 1).is_some_and(|o| {
+                    } if (x_axis.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                         matches!(o.kind, Kind::GraphAxis(_, _, 1 | 0x1_0001))
-                    }) && objects.get(y_axis - 1).is_some_and(|o| {
+                    }) && y_axis.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                         matches!(o.kind, Kind::GraphAxis(_, _, 0 | 0x1_0000))
                     })) || matches!(
-                        (objects.get(x_axis - 1), objects.get(y_axis - 1)),
+                        (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
                         (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::CircleAxis(a, 1 | 0x1_0001), .. }, .. }),
                          Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::CircleAxis(b, 0 | 0x1_0000), .. }, .. })) if a == b
                     ) || matches!(
-                        (objects.get(x_axis - 1), objects.get(y_axis - 1)),
+                        (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
                         (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(a, _, 1 | 0x1_0001), .. }, .. }),
                          Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(b, _, 0 | 0x1_0000), .. }, .. })) if a == b
                     ) || matches!(
-                        (objects.get(x_axis - 1), objects.get(y_axis - 1)),
+                        (x_axis.checked_sub(1).and_then(|index| objects.get(index)), y_axis.checked_sub(1).and_then(|index| objects.get(index))),
                         (Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::DistanceAxis(origin, _, 1 | 0x1_0001), .. }, .. }),
                          Some(Object { node: sketchpad_ir::ObjectNode { kind: Kind::GraphAxis(y_origin, unit, 0 | 0x1_0000), .. }, .. }))
-                            if origin == y_origin && objects.get(unit - 1)
+                            if origin == y_origin && unit.checked_sub(1).and_then(|index| objects.get(index))
                                 .is_some_and(|o| matches!(o.kind, Kind::DistanceVerticalUnit(host, _, _) if host == x_axis))
                     ) =>
                     {
@@ -1565,9 +1559,8 @@ impl Document {
                 if definition.element() == super::transform_model::ElementType::Polygon
                     && h[6..10] == [4, 0, 15, 0]
                 {
-                    let group = rs
+                    let group = group_records
                         .iter()
-                        .filter(|r| r.start >= group_start && r.start <= rs[i].start)
                         .map(|r| (r.kind, r.data.len()))
                         .collect::<Vec<_>>();
                     matches!(
@@ -1611,10 +1604,8 @@ impl Document {
                     custom_polar_translation: code == 26
                         && matches!(h[6..10], [1, 0, 4, 0] | [2, 0, 14, 0])
                         && matches!(
-                            rs.iter()
-                                .filter(|record| {
-                                    record.start >= group_start && record.start <= rs[i].start
-                                })
+                            group_records
+                                .iter()
                                 .map(|record| record.kind)
                                 .collect::<Vec<_>>()
                                 .as_slice(),
@@ -1631,10 +1622,8 @@ impl Document {
                         }),
                     legacy_angle_rotation_layout: code == 119
                         && matches!(
-                            rs.iter()
-                                .filter(|record| {
-                                    record.start >= group_start && record.start <= rs[i].start
-                                })
+                            group_records
+                                .iter()
                                 .map(|record| (record.kind, record.data.len()))
                                 .collect::<Vec<_>>()
                                 .as_slice(),
@@ -1680,10 +1669,7 @@ impl Document {
                                 },
                             )
                         });
-                    let group = rs
-                        .iter()
-                        .filter(|record| record.start >= group_start && record.start <= rs[i].start)
-                        .collect::<Vec<_>>();
+                    let group = group_records;
                     let cache = group
                         .iter()
                         .find(|record| record.kind == 0x090c)
@@ -1791,10 +1777,10 @@ impl Document {
                             && h[6..10] == [14, 0, 64, 0]
                             && image == carried
                             && iteration_definition.as_ref().is_some_and(|definition| iteration_definition_matches(definition, 1, 1))
-                            && objects.get(parameter - 1).is_some_and(|o| o.kind.is_iteration_depth_value())
-                            && objects.get(seed - 1).is_some_and(|o| matches!(o.kind, Kind::Free(_)))
+                            && parameter.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_iteration_depth_value())
+                            && seed.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| matches!(o.kind, Kind::Free(_)))
                             && supported_point_iteration_mapping(&objects,*seed,*image)
-                            && objects.get(ray - 1).is_some_and(|o| matches!(o.kind, Kind::Ray(a, b) if a == *seed && b == *image)) => {
+                            && ray.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| matches!(o.kind, Kind::Ray(a, b) if a == *seed && b == *image)) => {
                         Kind::RayIteration(*seed, *image, *ray, *parameter)
                     }
                     (89,None,[depth,seed,image,carried,segment])
@@ -1824,9 +1810,9 @@ impl Document {
                                 iteration_definition_matches(definition, 1, 1)
                                     && (1..=128).contains(&u32_at(definition, 16))
                             })
-                            && objects.get(seed - 1).is_some_and(|o| matches!(o.kind, Kind::Free(_)))
+                            && seed.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| matches!(o.kind, Kind::Free(_)))
                             && supported_point_iteration_mapping(&objects,*seed,*image)
-                            && objects.get(segment - 1).is_some_and(|o| matches!(o.kind, Kind::Segment(a, b) if a == *seed && b == *image)) => {
+                            && segment.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| matches!(o.kind, Kind::Segment(a, b) if a == *seed && b == *image)) => {
                         Kind::SegmentIteration(*seed, *image, *segment, IterationDepth::Fixed(u32_at(iteration_definition.as_ref().unwrap(), 16)))
                     }
                     (89,None,[depth,seed,image,carried])
@@ -1842,14 +1828,14 @@ impl Document {
                                 iteration_definition_matches(definition, 1, 1)
                                     && (1..=128).contains(&u32_at(definition, 16))
                             })
-                            && objects.get(seed - 1).is_some_and(|o| matches!(o.kind, Kind::Free(_)))
+                            && seed.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| matches!(o.kind, Kind::Free(_)))
                             && supported_point_iteration_mapping(&objects,*seed,*image) => {
                         Kind::PointIteration(*seed, *image, IterationDepth::Fixed(u32_at(iteration_definition.as_ref().unwrap(), 16)))
                     }
                     (76 | 89, None, _) if mapped_iteration.is_some() => mapped_iteration.unwrap(),
                     (77, None, [image, iteration])
                         if h[6..10] == [15, 0, 65, 0]
-                            && objects.get(iteration - 1).is_some_and(|o| match o.kind {
+                            && iteration.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| match o.kind {
                                 Kind::BranchingPolygonIteration { ref segments, polygon, first, second, .. } => polygon == *image || first == *image || second == *image || segments.contains(image),
                                 Kind::PointIteration(_, mapped, _) => mapped == *image,
                                 Kind::MappedPointIteration { ref carried, .. } => carried.contains(image) && objects.get(image.saturating_sub(1)).is_some_and(|source| mapped_binding_kind(&source.kind)),
@@ -1863,9 +1849,9 @@ impl Document {
                     (102, None, _)
                         if h.len() == 28 && h[6..10] == [6, 0, 90, 0]
                             && constraint_payload.is_none()
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x07d2).count() == 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x0902).count() == 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start).all(|r| matches!(r.kind, 0x07d0 | 0x07d2 | 0x0902 | 0x07d5 | 0x07d8 | 0x07d7) || (r.kind == 0x232e && r.data.is_empty())) => {
+                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                            && group_records.iter().filter(|r| r.kind == 0x0902).count() == 1
+                            && group_records.iter().all(|r| matches!(r.kind, 0x07d0 | 0x07d2 | 0x0902 | 0x07d5 | 0x07d8 | 0x07d7) || (r.kind == 0x232e && r.data.is_empty())) => {
                         locus_range.as_ref()
                             .and_then(|range| super::sampled_mapped::decode_sampled_mapped(
                                 &objects, page, objects.len() + 1, h, &refs, range,
@@ -1880,11 +1866,8 @@ impl Document {
                             && constraint_payload.is_some()
                             && locus_range.is_some()
                             && {
-                                let group = rs
+                                let group = group_records
                                     .iter()
-                                    .filter(|record| {
-                                        record.start >= group_start && record.start <= rs[i].start
-                                    })
                                     .map(|record| (record.kind, record.data.len()))
                                     .collect::<Vec<_>>();
                                 group
@@ -1949,7 +1932,7 @@ impl Document {
                     (123, _, [path])
                         if literal_axis_value
                             .is_some_and(|(local_path, _)| local_path as usize + page_base == *path)
-                            && objects.get(path - 1).is_some_and(|o| {
+                            && path.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                                 o.page == page
                                     && (is_literal_plot_path_kind(&o.kind)
                                         || super::curve_points::literal_supported(
@@ -1968,11 +1951,11 @@ impl Document {
                     }
                     (95, _, [source, path])
                         if h[6..10] == [1, 0, 56, 0]
-                            && axis_value_refs == Some([(*source - page_base) as u32, (*path - page_base) as u32])
-                            && objects.get(source - 1).is_some_and(|o| {
+                            && axis_value_refs == Some([local_ref_u32(*source, page_base), local_ref_u32(*path, page_base)])
+                            && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                                 o.page == page && o.kind.numeric_unit().is_some()
                             })
-                            && objects.get(path - 1).is_some_and(|o| o.page == page && (is_value_plot_path_kind(&o.kind) || super::curve_points::supported(&objects, *path, page, objects.len() + 1))) => {
+                            && path.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.page == page && (is_value_plot_path_kind(&o.kind) || super::curve_points::supported(&objects, *path, page, objects.len() + 1))) => {
                         Kind::PathValuePoint(*source, *path)
                     }
                     (code @ (69 | 70), None, [x, y, frame])
@@ -2002,9 +1985,7 @@ impl Document {
                                 o.page == page && o.kind.is_coordinate_system()
                             })
                             && {
-                                let group = rs.iter().filter(|record| {
-                                    record.start >= group_start && record.start <= rs[i].start
-                                }).collect::<Vec<_>>();
+                                let group = group_records;
                                 group.iter().map(|record| record.kind).collect::<Vec<_>>()
                                     == [0x07d0, 0x07d2, 0x07d3, 0x07d7]
                                     && group[2].data.len() == 12
@@ -2013,13 +1994,13 @@ impl Document {
                             } => Kind::GraphValuePoint(*value, *frame),
                     (67 | 68, _, [frame])
                         if plotted_point.as_ref().is_some_and(|plot| {
-                            plot.coordinate_system == (*frame - page_base) as u32
+                            plot.coordinate_system == local_ref_u32(*frame, page_base)
                         })
                         && objects.get(frame.saturating_sub(1)).is_some_and(|o| o.page == page && o.kind.is_coordinate_system()) => {
                         let plot = plotted_point.unwrap();
                         Kind::PlottedPoint(*frame, plot.mode, plot.stored)
                     }
-                    (94, _, [first, second]) if value_equation_group.as_ref().is_some_and(|group| group.kind == ValueEquationKind::PointValue && group.references == [(*first - page_base) as u32, (*second - page_base) as u32])
+                    (94, _, [first, second]) if value_equation_group.as_ref().is_some_and(|group| group.kind == ValueEquationKind::PointValue && group.references == [local_ref_u32(*first, page_base), local_ref_u32(*second, page_base)])
                         && (super::measurements::point_value_refs_match(&objects, *first, *second, page, objects.len() + 1)
                             || !tool_inputs.is_empty()
                                 && objects.get(first.saturating_sub(1)).is_some_and(|object| {
@@ -2032,39 +2013,39 @@ impl Document {
                                 })) => {
                         Kind::ValueEquation { kind: ValueEquationKind::PointValue, first: *first, second: *second }
                     }
-                    (50, _, [first, second]) if value_equation_group.as_ref().is_some_and(|group| group.kind == ValueEquationKind::LineEquation && group.references == [(*first - page_base) as u32, (*second - page_base) as u32])
+                    (50, _, [first, second]) if value_equation_group.as_ref().is_some_and(|group| group.kind == ValueEquationKind::LineEquation && group.references == [local_ref_u32(*first, page_base), local_ref_u32(*second, page_base)])
                         && objects.get(first.saturating_sub(1)).is_some_and(|o| o.kind.is_line())
-                        && objects.get(second - 1).is_some_and(|o| o.kind.is_coordinate_system()) => {
+                        && second.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_coordinate_system()) => {
                         Kind::ValueEquation { kind: ValueEquationKind::LineEquation, first: *first, second: *second }
                     }
-                    (51, _, [first, second]) if value_equation_group.as_ref().is_some_and(|group| group.kind == ValueEquationKind::CircleEquation && group.references == [(*first - page_base) as u32, (*second - page_base) as u32])
+                    (51, _, [first, second]) if value_equation_group.as_ref().is_some_and(|group| group.kind == ValueEquationKind::CircleEquation && group.references == [local_ref_u32(*first, page_base), local_ref_u32(*second, page_base)])
                         && objects.get(first.saturating_sub(1)).is_some_and(|o| o.kind.is_circle())
-                        && objects.get(second - 1).is_some_and(|o| o.kind.is_coordinate_system()) => {
+                        && second.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_coordinate_system()) => {
                         Kind::ValueEquation { kind: ValueEquationKind::CircleEquation, first: *first, second: *second }
                     }
                     (49 | 65 | 66 | 124 | 125, _, [first, frame]) if coordinate_group.as_ref().is_some_and(|g| {
-                        g.references == vec![(*first - page_base) as u32, (*frame - page_base) as u32]
-                    }) && objects.get(first - 1).is_some_and(|o| is_point_kind(&o.kind))
-                        && objects.get(frame - 1).is_some_and(|o| o.kind.is_coordinate_system()) => {
+                        g.references == vec![local_ref_u32(*first, page_base), local_ref_u32(*frame, page_base)]
+                    }) && first.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))
+                        && frame.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_coordinate_system()) => {
                         Kind::CoordinateMeasurement { kind: coordinate_group.as_ref().unwrap().kind, first: *first, second: None, frame: *frame }
                     }
                     (86, _, [first, second, frame]) if coordinate_group.as_ref().is_some_and(|g| {
-                        g.references == vec![(*first - page_base) as u32, (*second - page_base) as u32, (*frame - page_base) as u32]
-                    }) && [first, second].iter().all(|&&id| objects.get(id - 1).is_some_and(|o| is_point_kind(&o.kind)))
-                        && objects.get(frame - 1).is_some_and(|o| o.kind.is_coordinate_system()) => {
+                        g.references == vec![local_ref_u32(*first, page_base), local_ref_u32(*second, page_base), local_ref_u32(*frame, page_base)]
+                    }) && [first, second].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind)))
+                        && frame.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_coordinate_system()) => {
                         Kind::CoordinateMeasurement { kind: CoordinateMeasureKind::CoordinateDistance, first: *first, second: Some(*second), frame: *frame }
                     }
                     (0, None, []) if is_image => {
                         if let Some(picture) = imported_images.get(&group_start) {
-                            Kind::Image { png: picture.png.clone(), placement: ImagePlacement::Independent(picture.transform) }
+                            Kind::Image { png: std::sync::Arc::from(picture.png.as_slice()), placement: ImagePlacement::Independent(picture.transform) }
                         } else {
                             let picture = image_file.as_ref().unwrap();
-                            Kind::Image { png: picture.png().to_vec(), placement: ImagePlacement::Independent(picture.transform()) }
+                            Kind::Image { png: std::sync::Arc::from(picture.png()), placement: ImagePlacement::Independent(picture.transform()) }
                         }
                     }
                     (99, None, [anchor]) if h[6..10] == [16, 0, 78, 0]
                         && objects.get(anchor.saturating_sub(1)).is_some_and(|object| object.page == page && is_point_kind(&object.kind))
-                        && attached_images.get(&group_start).is_some_and(|image| matches!(image.attachment, ReadOnlyImageAttachment::Point { point_ref, .. } if point_ref == (*anchor - page_base) as u32)) => {
+                        && attached_images.get(&group_start).is_some_and(|image| matches!(image.attachment, ReadOnlyImageAttachment::Point { point_ref, .. } if point_ref == local_ref_u32(*anchor, page_base))) => {
                         let image = &attached_images[&group_start];
                         let width = image.dimensions.0 as f64;
                         let height = image.dimensions.1 as f64;
@@ -2075,7 +2056,7 @@ impl Document {
                         let c = -scale_x * sin;
                         let d = scale_y * cos;
                         Kind::Image {
-                            png: image.png.clone(),
+                            png: std::sync::Arc::from(image.png.as_slice()),
                             placement: ImagePlacement::Point {
                                 anchor: *anchor,
                                 relative: [
@@ -2087,17 +2068,17 @@ impl Document {
                     }
                     (85, None, [bottom_right, top_left]) if h[6..10] == [16, 0, 78, 0]
                         && [bottom_right, top_left].iter().all(|&&id| objects.get(id.saturating_sub(1)).is_some_and(|object| object.page == page && is_point_kind(&object.kind)))
-                        && attached_images.get(&group_start).is_some_and(|image| matches!(image.attachment, ReadOnlyImageAttachment::Rectangle { bottom_right: stored_bottom_right, top_left: stored_top_left } if stored_bottom_right == (*bottom_right - page_base) as u32 && stored_top_left == (*top_left - page_base) as u32)) => {
+                        && attached_images.get(&group_start).is_some_and(|image| matches!(image.attachment, ReadOnlyImageAttachment::Rectangle { bottom_right: stored_bottom_right, top_left: stored_top_left } if stored_bottom_right == local_ref_u32(*bottom_right, page_base) && stored_top_left == local_ref_u32(*top_left, page_base))) => {
                         Kind::Image {
-                            png: attached_images[&group_start].png.clone(),
+                            png: std::sync::Arc::from(attached_images[&group_start].png.as_slice()),
                             placement: ImagePlacement::Rectangle { bottom_right: *bottom_right, top_left: *top_left },
                         }
                     }
                     (100, None, [top_left, bottom_right, bottom_left]) if h[6..10] == [16, 0, 78, 0]
                         && [top_left, bottom_right, bottom_left].iter().all(|&&id| objects.get(id.saturating_sub(1)).is_some_and(|object| object.page == page && is_point_kind(&object.kind)))
-                        && attached_images.get(&group_start).is_some_and(|image| matches!(image.attachment, ReadOnlyImageAttachment::Parallelogram { top_left: stored_top_left, bottom_right: stored_bottom_right, bottom_left: stored_bottom_left } if stored_top_left == (*top_left - page_base) as u32 && stored_bottom_right == (*bottom_right - page_base) as u32 && stored_bottom_left == (*bottom_left - page_base) as u32)) => {
+                        && attached_images.get(&group_start).is_some_and(|image| matches!(image.attachment, ReadOnlyImageAttachment::Parallelogram { top_left: stored_top_left, bottom_right: stored_bottom_right, bottom_left: stored_bottom_left } if stored_top_left == local_ref_u32(*top_left, page_base) && stored_bottom_right == local_ref_u32(*bottom_right, page_base) && stored_bottom_left == local_ref_u32(*bottom_left, page_base))) => {
                         Kind::Image {
-                            png: attached_images[&group_start].png.clone(),
+                            png: std::sync::Arc::from(attached_images[&group_start].png.as_slice()),
                             placement: ImagePlacement::Parallelogram { top_left: *top_left, bottom_right: *bottom_right, bottom_left: *bottom_left },
                         }
                     }
@@ -2153,23 +2134,23 @@ impl Document {
                         }
                     }
                     (48, None, [first, second]) if *first > 0 && *second > 0
-                        && objects.get(first - 1).is_some_and(|o| o.kind.is_distance_value())
-                        && objects.get(second - 1).is_some_and(|o| o.kind.is_distance_value()) => {
+                        && first.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_distance_value())
+                        && second.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_distance_value()) => {
                         match LengthPairCalculationGroup::parse(semantic_group) {
-                            Ok(group) if group.sources() == [(*first-page_base) as u32, (*second-page_base) as u32] => Kind::LengthPairCalculation(*first, *second, group),
+                            Ok(group) if group.sources() == [local_ref_u32(*first, page_base), local_ref_u32(*second, page_base)] => Kind::LengthPairCalculation(*first, *second, group),
                             _ => parse_numeric_calculation(semantic_group, &[*first,*second], &objects, page_base).unwrap_or(Kind::Unsupported(code)),
                         }
                     }
                     (48, None, sources) if sources.len() >= 2 => parse_numeric_calculation(semantic_group, sources, &objects, page_base).unwrap_or(Kind::Unsupported(code)),
                     (48, None, [source]) if *source > 0
-                        && objects.get(source - 1).is_some_and(|object| object.kind.is_distance_value()) => {
+                        && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| object.kind.is_distance_value()) => {
                         match MeasuredCalculationGroup::parse(semantic_group) {
-                            Ok(group) if group.source_id() as usize == source - page_base => Kind::MeasuredCalculation(*source, group),
+                            Ok(group) if source.checked_sub(page_base) == Some(group.source_id() as usize) => Kind::MeasuredCalculation(*source, group),
                             _ => parse_numeric_calculation(semantic_group, &[*source], &objects, page_base).unwrap_or(Kind::Unsupported(code)),
                         }
                     }
                     (48, None, [source]) if *source > 0
-                        && objects.get(source - 1).is_some_and(|object| object.kind.numeric_unit().is_some()
+                        && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| object.kind.numeric_unit().is_some()
                             || matches!(object.kind, Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _))) => {
                         parse_numeric_calculation(semantic_group, &[*source], &objects, page_base).unwrap_or(Kind::Unsupported(code))
                     }
@@ -2186,21 +2167,21 @@ impl Document {
                             _ => Kind::Unsupported(code),
                         }
                     }
-                    (91, None, [first, second]) if objects.get(first - 1).is_some_and(|o| {
+                    (91, None, [first, second]) if first.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                         o.page == page && matches!(&o.kind, Kind::Parameter(group) if group.name() == "t[2]" && group.unit() == NumericUnit::Scalar)
-                    }) && objects.get(second - 1).is_some_and(|o| {
+                    }) && second.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                         o.page == page && matches!(&o.kind, Kind::Parameter(group) if group.name() == "t[1]" && group.unit() == NumericUnit::Scalar)
                     }) => {
                         match TableGroup::parse_pair(semantic_group) {
                             Ok(table) if table.pair_source_ids() == Some([
-                                (*first - page_base) as u32,
-                                (*second - page_base) as u32,
+                                local_ref_u32(*first, page_base),
+                                local_ref_u32(*second, page_base),
                             ]) => Kind::ValueTablePair(*first, *second, table),
                             _ => Kind::Unsupported(code),
                         }
                     }
                     (91, None, sources) if sources.len() >= 2
-                        && sources.iter().all(|source| objects.get(source - 1).is_some_and(|object| {
+                        && sources.iter().all(|source| source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| {
                             object.page == page
                                 && !object.deleted
                                 && (object.kind.numeric_unit().is_some()
@@ -2208,15 +2189,15 @@ impl Document {
                         })) => {
                         match TableGroup::parse_general(semantic_group) {
                             Ok(table) if table.general_source_ids().as_deref()
-                                == Some(&sources.iter().map(|source| (*source - page_base) as u32).collect::<Vec<_>>()) => {
+                                == Some(&sources.iter().map(|source| local_ref_u32(*source, page_base)).collect::<Vec<_>>()) => {
                                 Kind::DataTable(sources.to_vec(), table)
                             }
                             _ => Kind::Unsupported(code),
                         }
                     }
                     (72, None, [definition, frame]) if function_range.is_some()
-                        && matches!(objects.get(definition - 1).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))
-                        && objects.get(frame - 1).is_some_and(|o| o.kind.is_coordinate_system()) => {
+                        && matches!(definition.checked_sub(1).and_then(|index| objects.get(index)).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))
+                        && frame.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_coordinate_system()) => {
                         match (
                             function_records::decode_plot_range(function_range.as_ref().unwrap()),
                             function_records::decode_plot_presentation(function_range.as_ref().unwrap()),
@@ -2226,7 +2207,7 @@ impl Document {
                         }
                     }
                     (78, None, sources) if !sources.is_empty() && function_expression.is_some()
-                        && matches!(sources.first().and_then(|source| objects.get(source - 1)).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _))) => {
+                        && matches!(sources.first().and_then(|source| source.checked_sub(1).and_then(|index| objects.get(index))).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _))) => {
                         match function_records::decode_expression_with_sources(function_expression.as_ref().unwrap(), sources.len()) {
                             Ok(expression) if super::functions::function_sources_valid(&expression, sources, &objects, page) => Kind::DerivativeFunction(sources.to_vec(), expression),
                             Err(_) => Kind::Unsupported(code),
@@ -2235,9 +2216,9 @@ impl Document {
                     }
                     (126 | 127, None, [x, y, frame]) if function_range.is_some()
                         && *x > 0 && *y > 0 && *frame > 0 && x != y
-                        && matches!(objects.get(x - 1).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))
-                        && matches!(objects.get(y - 1).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))
-                        && objects.get(frame - 1).is_some_and(|o| o.kind.is_coordinate_system()) => {
+                        && matches!(x.checked_sub(1).and_then(|index| objects.get(index)).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))
+                        && matches!(y.checked_sub(1).and_then(|index| objects.get(index)).map(|o| &o.kind), Some(Kind::FunctionDefinition(_) | Kind::ReferencedFunction(_, _) | Kind::DerivativeFunction(_, _)))
+                        && frame.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_coordinate_system()) => {
                         match (
                             function_records::decode_parametric_range(function_range.as_ref().unwrap(), code == 127),
                             function_records::decode_plot_presentation(function_range.as_ref().unwrap()),
@@ -2247,7 +2228,7 @@ impl Document {
                         }
                     }
                     (62, _, targets) if !targets.is_empty() && action_group.as_ref().is_some_and(|group| {
-                        group.target_ids() == targets.iter().map(|target| (*target - page_base) as u32).collect::<Vec<_>>()
+                        group.target_ids() == targets.iter().map(|target| local_ref_u32(*target, page_base)).collect::<Vec<_>>()
                     }) => {
                         let group = action_group.as_ref().unwrap();
                         match group.label_utf8() {
@@ -2263,7 +2244,7 @@ impl Document {
                         }
                     }
                     (62, _, targets) if !targets.is_empty() && animation_group.as_ref().is_some_and(|group| {
-                        group.target_ids() == targets.iter().map(|target| (*target - page_base) as u32).collect::<Vec<_>>()
+                        group.target_ids() == targets.iter().map(|target| local_ref_u32(*target, page_base)).collect::<Vec<_>>()
                             && group.settings_list().is_ok_and(|settings| settings.iter().zip(targets).all(|(settings, target)| {
                                 objects.get(target.saturating_sub(1)).is_some_and(|object| {
                                     (matches!(object.kind,
@@ -2298,7 +2279,7 @@ impl Document {
                         }
                     }
                     (62, _, functions) if sound_group.as_ref().is_some_and(|group| {
-                        group.target_ids() == functions.iter().map(|target| (*target - page_base) as u32).collect::<Vec<_>>()
+                        group.target_ids() == functions.iter().map(|target| local_ref_u32(*target, page_base)).collect::<Vec<_>>()
                             && functions.iter().all(|&function| objects.get(function.saturating_sub(1)).is_some_and(|object| object.kind.is_function()))
                     }) => {
                         let group = sound_group.as_ref().unwrap();
@@ -2312,7 +2293,7 @@ impl Document {
                         }
                     }
                     (62, _, targets) if movement_group.as_ref().is_some_and(|group| {
-                        group.target_ids() == targets.iter().map(|target| (*target-page_base) as u32).collect::<Vec<_>>()
+                        group.target_ids() == targets.iter().map(|target| local_ref_u32(*target, page_base)).collect::<Vec<_>>()
                     }) => {
                         let group = movement_group.as_ref().unwrap();
                         match group.label_utf8() {
@@ -2327,7 +2308,7 @@ impl Document {
                         }
                     }
                     (62, _, [target]) if scroll_group.as_ref().is_some_and(|group| {
-                        group.target_id() == (*target - page_base) as u32
+                        group.target_id() == local_ref_u32(*target, page_base)
                     }) => {
                         let group = scroll_group.as_ref().unwrap();
                         match group.label_utf8() {
@@ -2341,7 +2322,7 @@ impl Document {
                         }
                     }
                     (62, _, targets) if !targets.is_empty() && presentation_group.as_ref().is_some_and(|group| {
-                        group.target_ids() == targets.iter().map(|target| (*target - page_base) as u32).collect::<Vec<_>>()
+                        group.target_ids() == targets.iter().map(|target| local_ref_u32(*target, page_base)).collect::<Vec<_>>()
                     }) => {
                         let group = presentation_group.as_ref().unwrap();
                         match group.label_utf8() {
@@ -2405,14 +2386,14 @@ impl Document {
                     }
                     (36, _, [host])
                         if measurement_format && measurement_style
-                            && objects.get(host - 1).is_some_and(|o| is_segment_kind(&o.kind)) =>
+                            && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_segment_kind(&o.kind)) =>
                     {
                         Kind::SegmentLength(*host)
                     }
                     (37, _, [a, b])
                         if measurement_format && measurement_style
-                            && objects.get(a - 1).is_some_and(|o| is_point_kind(&o.kind))
-                            && objects.get(b - 1).is_some_and(|o| is_point_kind(&o.kind)) =>
+                            && a.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))
+                            && b.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind)) =>
                     {
                         Kind::PointDistance(*a, *b)
                     }
@@ -2425,13 +2406,13 @@ impl Document {
                     }
                     (47, _, [a, b, c])
                         if measurement_format && measurement_style
-                            && [a, b, c].iter().all(|&&id| objects.get(id - 1).is_some_and(|o| is_point_kind(&o.kind))) =>
+                            && [a, b, c].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))) =>
                     {
                         Kind::PointRatio(*a, *b, *c)
                     }
                     (47, _, [first, second])
                         if measurement_format && measurement_style
-                            && [first, second].iter().all(|&&id| objects.get(id - 1).is_some_and(|o| is_segment_kind(&o.kind))) =>
+                            && [first, second].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_segment_kind(&o.kind))) =>
                     {
                         Kind::SegmentRatio(*first, *second)
                     }
@@ -2443,13 +2424,13 @@ impl Document {
                     }
                     (40, _, [host])
                         if measurement_format && measurement_style
-                            && objects.get(host - 1).is_some_and(|o| o.kind.is_circle()) =>
+                            && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_circle()) =>
                     {
                         Kind::CircleCircumference(*host)
                     }
                     (41, _, [a, b, c])
                         if measurement_format && measurement_style
-                            && [a, b, c].iter().all(|&&id| objects.get(id - 1).is_some_and(|o| is_point_kind(&o.kind))) =>
+                            && [a, b, c].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))) =>
                     {
                         Kind::AngleMeasurement(*a, *b, *c)
                     }
@@ -2458,7 +2439,7 @@ impl Document {
                             && constraint_payload.is_none()
                             && [a, vertex, c].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| !o.deleted && o.page == page && is_point_kind(&o.kind)))
                             && {
-                                let group = rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind != 0x232e)
+                                let group = group_records.iter().filter(|r| r.kind != 0x232e)
                                     .map(|r| (r.kind, r.data.len())).collect::<Vec<_>>();
                                 group == [(0x07d0, 28), (0x07d2, 16), (0x090e, 12), (0x07d7, 0)]
                                     || (group.len() == 6
@@ -2466,7 +2447,7 @@ impl Document {
                                         && group[3].0 == 0x07d5 && label.is_some()
                                         && group[4..] == [(0x07d8, 2), (0x07d7, 0)])
                             } => {
-                        let marker = rs.iter().find(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x090e).unwrap();
+                        let marker = group_records.iter().find(|r| r.kind == 0x090e).unwrap();
                         match code {
                             114 => Kind::SignedAngleValue(*a, *vertex, *c),
                             115 => Kind::PolarAngleValue(*a, *vertex, *c),
@@ -2481,7 +2462,7 @@ impl Document {
                                 !o.deleted && o.page == page
                                     && matches!(o.kind, Kind::SignedAngleValue(..) | Kind::PolarAngleValue(..) | Kind::VertexAngleValue(..) | Kind::AngleMarker(..)))
                             && {
-                                let group = rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start)
+                                let group = group_records.iter()
                                     .map(|r| (r.kind, r.data.len())).collect::<Vec<_>>();
                                 group == [(0x07d0, 28), (0x07d2, 8), (0x0903, 32), (0x07d8, 2), (0x07d7, 0)]
                                     || (group.len() == 6
@@ -2492,7 +2473,7 @@ impl Document {
                             } => Kind::NumericAlias { source: *source, unit: NumericUnit::Degrees },
                     (42, _, [host])
                         if measurement_format && measurement_style
-                            && objects.get(host - 1).is_some_and(|o| o.kind.is_circle()) =>
+                            && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_circle()) =>
                     {
                         Kind::CircleArea(*host)
                     }
@@ -2504,13 +2485,13 @@ impl Document {
                     }
                     (43, _, [host])
                         if measurement_format && measurement_style
-                            && objects.get(host - 1).is_some_and(|o| is_arc_kind(&o.kind)) =>
+                            && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_arc_kind(&o.kind)) =>
                     {
                         Kind::ArcAngle(*host)
                     }
                     (44, _, [host])
                         if measurement_format && measurement_style
-                            && objects.get(host - 1).is_some_and(|o| is_arc_kind(&o.kind) || o.kind.is_sector()) =>
+                            && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_arc_kind(&o.kind) || o.kind.is_sector()) =>
                     {
                         Kind::ArcLength(*host)
                     }
@@ -2523,7 +2504,7 @@ impl Document {
                     }
                     (46, _, [host])
                         if measurement_format && measurement_style
-                            && objects.get(host - 1).is_some_and(|o| {
+                            && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| {
                                 o.kind.is_circle() || o.kind.is_arc() || o.kind.is_sector()
                             }) =>
                     {
@@ -2550,8 +2531,8 @@ impl Document {
                         && h.len() == 28 && h[6..10] == [1, 0, 10, 0]
                         && constraint_payload.as_ref().is_some_and(|(payload, _)| payload.len() == 12 && payload[..4] == [15, 0, 68, 0] && f64_at(payload, 4).is_finite())
                         && super::sector_boundary::supported_host(&objects, *host, page, objects.len() + 1)
-                        && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x07d2).count() == 1
-                        && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start).all(|r| match r.kind {
+                        && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                        && group_records.iter().all(|r| match r.kind {
                             0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
                             0x07d2 => r.data.len() == 8,
                             0x07d3 => r.data.len() == 12,
@@ -2567,8 +2548,8 @@ impl Document {
                                 && (0.0..=1.0).contains(&f64_at(payload, 4))
                         })
                         && super::sector_boundary::supported_circular_segment_host(&objects, *host, page, objects.len() + 1)
-                        && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x07d2).count() == 1
-                        && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start).all(|r| match r.kind {
+                        && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                        && group_records.iter().all(|r| match r.kind {
                             0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
                             0x07d2 => r.data.len() == 8,
                             0x07d3 => r.data.len() == 12,
@@ -2580,7 +2561,7 @@ impl Document {
                         && constraint_payload.as_ref().is_some_and(|(payload, _)| payload.len() == 12 && matches!(payload.get(..4), Some([15, 0, 42 | 58 | 90 | 99, 0]))) =>
                         super::curve_points::decode(&objects, *host, page, objects.len() + 1, h, &constraint_payload.as_ref().unwrap().0).unwrap_or(Kind::Unsupported(code)),
                     (15, _, [host]) => {
-                        match (objects.get(host - 1).map(|o| &o.kind), &constraint_payload) {
+                        match (host.checked_sub(1).and_then(|index| objects.get(index)).map(|o| &o.kind), &constraint_payload) {
                             (Some(kind), Some((payload, _)))
                                 if straight_kind_mode(kind) == Some(LineMode::Segment)
                                     && payload.len() == 12
@@ -2626,7 +2607,7 @@ impl Document {
                                 Kind::PointOnArc(*host, f64_at(payload, 4))
                             }
                             (Some(kind), Some((payload, _)))
-                                if kind.is_polygon() && objects.get(host - 1).is_some_and(|object| !object.deleted && object.page == page)
+                                if kind.is_polygon() && host.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| !object.deleted && object.page == page)
                                     && h[6..10] == [1, 0, 10, 0]
                                     && point_curve_constraint_count == 1
                                     && payload.len() == 20
@@ -2635,8 +2616,8 @@ impl Document {
                                         || polygon_vertex_count(&objects, *host) == Some(9)
                                         || {
                                             let exact_layout = |expected: &[u32]| {
-                                                rs.iter()
-                                                    .filter(|record| record.start >= group_start && record.start <= rs[i].start)
+                                                group_records
+                                                    .iter()
                                                     .map(|record| record.kind)
                                                     .eq(expected.iter().copied())
                                             };
@@ -2668,7 +2649,7 @@ impl Document {
                                 && polar_distance_scale(payload).is_some()
                                 && transform_angle_degrees(payload).is_some()
                                 && *origin > 0
-                                && objects.get(origin - 1).is_some_and(|o| is_point_kind(&o.kind) || is_segment_kind(&o.kind) || o.kind.is_circle() || o.kind.is_polygon()) =>
+                                && origin.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind) || is_segment_kind(&o.kind) || o.kind.is_circle() || o.kind.is_polygon()) =>
                         {
                             if h[8..10] == [14, 0] && is_segment_kind(&objects[origin - 1].kind) {
                                 Kind::PolarTranslatedSegment(*origin, transform_angle_degrees(payload).unwrap(), polar_distance_scale(payload).unwrap(), f64_at(payload, 40))
@@ -2695,7 +2676,7 @@ impl Document {
                                 && cartesian_distance_scale(payload, 4, 12, 20).is_some()
                                 && cartesian_distance_scale(payload, 24, 32, 40).is_some()
                                 && *source > 0
-                                && objects.get(source - 1).is_some_and(|o| is_point_kind(&o.kind) || matches!(o.kind, Kind::Segment(_, _) | Kind::Circle(_, _) | Kind::CircleBySegment(_, _) | Kind::Polygon(_))) =>
+                                && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind) || matches!(o.kind, Kind::Segment(_, _) | Kind::Circle(_, _) | Kind::CircleBySegment(_, _) | Kind::Polygon(_))) =>
                         {
                             let horizontal_scale =
                                 cartesian_distance_scale(payload, 4, 12, 20).unwrap();
@@ -2746,8 +2727,8 @@ impl Document {
                                 && f64_at(payload, 12).is_finite()
                                 && (f64_at(payload, 4) - f64_at(payload, 12) * 37.79527559055118).abs() < 1e-5
                                 && *source > 0 && *distance > 0
-                                && objects.get(source - 1).is_some_and(|o| is_point_kind(&o.kind))
-                                && objects.get(distance - 1).is_some_and(|o| o.kind.is_marked_distance_value()) =>
+                                && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))
+                                && distance.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_marked_distance_value()) =>
                         {
                             Kind::MixedRectangularTranslatedPoint(*source, *distance, f64_at(payload, 12), code == 18)
                         }
@@ -2769,8 +2750,8 @@ impl Document {
                     },
                     (24, _, [source, distance])
                         if *source > 0 && *distance > 0
-                            && objects.get(source - 1).is_some_and(|o| is_point_kind(&o.kind) || is_segment_kind(&o.kind) || o.kind.is_circle() || o.kind.is_polygon())
-                            && objects.get(distance - 1).is_some_and(|o| o.kind.is_marked_distance_value()) =>
+                            && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind) || is_segment_kind(&o.kind) || o.kind.is_circle() || o.kind.is_polygon())
+                            && distance.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_marked_distance_value()) =>
                     {
                         match &constraint_payload {
                             Some((payload, _))
@@ -2796,7 +2777,7 @@ impl Document {
                     (20, None, [source, horizontal, vertical])
                         if matches!((objects.get(source.saturating_sub(1)).map(|o| &o.kind), &h[8..10]),
                             (Some(Kind::Segment(_, _)), [14, 0]) | (Some(Kind::Circle(_, _) | Kind::CircleBySegment(_, _)), [28, 0]))
-                            && [horizontal, vertical].iter().all(|&&id| id > 0 && objects.get(id - 1).is_some_and(|o| o.kind.is_marked_distance_value())) => {
+                            && [horizontal, vertical].iter().all(|&&id| id > 0 && id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_marked_distance_value())) => {
                             if h[8..10] == [14, 0] {
                                 Kind::RectangularMarkedTranslatedSegment(*source, *horizontal, *vertical)
                             } else {
@@ -2804,9 +2785,9 @@ impl Document {
                             }
                         },
                     (20, None, [source, horizontal, vertical])
-                        if *source > 0 && objects.get(source - 1).is_some_and(|o| is_point_kind(&o.kind))
+                        if *source > 0 && source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))
                             && [horizontal, vertical].iter().all(|&&id| {
-                                id > 0 && objects.get(id - 1).is_some_and(|o| o.kind.is_marked_distance_value())
+                                id > 0 && id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_marked_distance_value())
                             }) =>
                     {
                         Kind::RectangularMarkedTranslatedPoint(*source, *horizontal, *vertical)
@@ -2818,7 +2799,7 @@ impl Document {
                         Kind::RectangularMarkedTranslatedPolygon(*source, *horizontal, *vertical)
                     }
                     (16, _, [source, start, end])
-                        if [source, start, end].iter().all(|&&id| id > 0 && objects.get(id - 1).is_some())
+                        if [source, start, end].iter().all(|&&id| id > 0 && id.checked_sub(1).and_then(|index| objects.get(index)).is_some())
                             && [start, end].iter().all(|&&id| is_point_kind(&objects[id - 1].kind)) => {
                         match (&objects[source - 1].kind, &h[8..10]) {
                             (kind, [4, 0]) if is_point_kind(kind) => Kind::VectorTranslatedPoint(*source, *start, *end),
@@ -2879,7 +2860,7 @@ impl Document {
                     }
                     (28, _, [source, center, first, vertex, last])
                         if [center, first, vertex, last].iter().all(|&&id| {
-                            objects.get(id - 1).is_some_and(|object| is_point_kind(&object.kind))
+                            id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| is_point_kind(&object.kind))
                         }) => match (objects.get(source.saturating_sub(1)).map(|o| &o.kind), &h[8..10]) {
                             (Some(kind), [4, 0]) if is_point_kind(kind) => Kind::AngleRotatedPoint(*source, *center, *first, *vertex, *last),
                             (Some(Kind::Segment(_, _)), [14, 0]) => Kind::AngleRotatedSegment(*source, *center, *first, *vertex, *last),
@@ -2890,12 +2871,12 @@ impl Document {
                         },
                     (32, _, [source, center, origin, base, target])
                         if [source, center, origin, base, target].iter().all(|&&id| {
-                            objects.get(id - 1).is_some_and(|object| is_point_kind(&object.kind))
+                            id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| is_point_kind(&object.kind))
                         }) => Kind::RatioScaledPoint(*source, *center, *origin, *base, *target),
                     (32, _, [source, center, origin, base, target])
-                        if objects.get(source - 1).is_some_and(|object| object.kind.is_circle())
+                        if source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| object.kind.is_circle())
                             && [center, origin, base, target].iter().all(|&&id| {
-                                objects.get(id - 1).is_some_and(|object| is_point_kind(&object.kind))
+                                id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|object| is_point_kind(&object.kind))
                             }) => Kind::RatioScaledCircle(*source, *center, *origin, *base, *target),
                     (32, _, [source, center, origin, base, target])
                         if objects.get(source.saturating_sub(1)).is_some_and(|object| matches!(object.kind, Kind::Segment(_, _)))
@@ -2907,14 +2888,14 @@ impl Document {
                             && [center, origin, base, target].iter().all(|&&id| objects.get(id.saturating_sub(1)).is_some_and(|object| is_point_kind(&object.kind)))
                             && h.len() == 28 && h[6..8] == [4, 0] => Kind::RatioScaledPolygon(*source, *center, *origin, *base, *target),
                     (34, _, [source, mirror])
-                        if objects.get(source - 1).is_some_and(|o| is_point_kind(&o.kind))
-                            && objects.get(mirror - 1).is_some_and(|o| is_straight_kind(&o.kind)) =>
+                        if source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))
+                            && mirror.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_straight_kind(&o.kind)) =>
                     {
                         Kind::ReflectedPoint(*source, *mirror)
                     }
                     (34, _, [source, mirror])
-                        if objects.get(source - 1).is_some_and(|o| o.kind.is_circle())
-                            && objects.get(mirror - 1).is_some_and(|o| is_straight_kind(&o.kind)) =>
+                        if source.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| o.kind.is_circle())
+                            && mirror.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_straight_kind(&o.kind)) =>
                     {
                         Kind::ReflectedCircle(*source, *mirror)
                     }
@@ -2928,12 +2909,12 @@ impl Document {
                             && objects.get(mirror.saturating_sub(1)).is_some_and(|o| is_straight_kind(&o.kind))
                             && h.len() == 28 && h[6..8] == [4, 0] => Kind::ReflectedPolygon(*source, *mirror),
                     (30, _, [source, center])
-                        if objects.get(center - 1).is_some_and(|o| is_point_kind(&o.kind)) =>
+                        if center.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind)) =>
                     {
                         match &constraint_payload {
                             Some((payload, _)) if payload.len() == 12 && payload[..4] == [30, 0, 0, 0] && f64_at(payload, 4).is_finite() => {
                                 let factor = f64_at(payload, 4);
-                                match objects.get(source - 1).map(|o| &o.kind) {
+                                match source.checked_sub(1).and_then(|index| objects.get(index)).map(|o| &o.kind) {
                                     Some(kind) if is_point_kind(kind) => Kind::ScaledPoint(*source, *center, factor),
                                     Some(kind) if kind.is_circle() => Kind::ScaledCircle(*source, *center, factor),
                                     Some(kind) if is_segment_kind(kind) && h[6..8] == [2, 0] && h[8..10] == [14, 0] => Kind::ScaledSegment(*source, *center, factor),
@@ -2980,7 +2961,7 @@ impl Document {
                     (4, _, [a, b]) => Kind::CircleBySegment(*a, *b),
                     (8, _, vertices)
                         if vertices.len() >= 3
-                            && vertices.iter().all(|&id| objects.get(id - 1).is_some_and(|o| is_point_kind(&o.kind))) =>
+                            && vertices.iter().all(|&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| is_point_kind(&o.kind))) =>
                     {
                         Kind::Polygon(vertices.to_vec())
                     }
@@ -3062,9 +3043,9 @@ impl Document {
                         if matches!(h.len(), 16 | 28) && h[6..10] == [5, 0, 16, 0]
                             && constraint_payload.is_none()
                             && super::circle_interior::supported_source(&objects, *circle, page, objects.len() + 1)
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x07d2).count() == 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x232e).count() <= 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start).all(|r| match r.kind {
+                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                            && group_records.iter().filter(|r| r.kind == 0x232e).count() <= 1
+                            && group_records.iter().all(|r| match r.kind {
                                 0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
                                 0x07d2 => r.data.len() == 8,
                                 0x232e => r.data.is_empty(),
@@ -3074,9 +3055,9 @@ impl Document {
                         if h.len() == 28 && h[6..10] == [13, 0, 68, 0]
                             && constraint_payload.is_none()
                             && super::sector_boundary::supported_source(&objects, *arc, page, objects.len() + 1)
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x07d2).count() == 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x232e).count() <= 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start).all(|r| match r.kind {
+                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                            && group_records.iter().filter(|r| r.kind == 0x232e).count() <= 1
+                            && group_records.iter().all(|r| match r.kind {
                                 0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
                                 0x07d2 => r.data.len() == 8,
                                 0x232e => r.data.is_empty(),
@@ -3086,9 +3067,9 @@ impl Document {
                         if h.len() == 28 && h[6..10] == [13, 0, 69, 0]
                             && constraint_payload.is_none()
                             && super::sector_boundary::supported_circular_segment_source(&objects, *arc, page, objects.len() + 1)
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x07d2).count() == 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start && r.kind == 0x232e).count() <= 1
-                            && rs.iter().filter(|r| r.start >= group_start && r.start <= rs[i].start).all(|r| match r.kind {
+                            && group_records.iter().filter(|r| r.kind == 0x07d2).count() == 1
+                            && group_records.iter().filter(|r| r.kind == 0x232e).count() <= 1
+                            && group_records.iter().all(|r| match r.kind {
                                 0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
                                 0x07d2 => r.data.len() == 8,
                                 0x232e => r.data.is_empty(),
@@ -3097,17 +3078,17 @@ impl Document {
                     (79, None, [circle, start, end])
                         if h.len() == 28 && h[6..10] == [12, 0, 67, 0]
                             && constraint_payload.is_none()
-                            && rs.iter().filter(|record| record.start >= group_start && record.start <= rs[i].start)
+                            && group_records.iter()
                                 .filter(|record| record.kind == 0x07d2).count() == 1
-                            && rs.iter().filter(|record| record.start >= group_start && record.start <= rs[i].start)
+                            && group_records.iter()
                                 .all(|record| match record.kind {
                                     0x07d0 | 0x07d5 | 0x07d8 | 0x07d7 => true,
                                     0x07d2 => record.data.len() == 16,
                                     0x232e => record.data.is_empty(),
                                     _ => false,
                                 })
-                            && objects.get(circle - 1).is_some_and(|o| !o.deleted && o.page == page && o.kind.is_circle())
-                            && [start, end].iter().all(|&&id| objects.get(id - 1).is_some_and(|o| !o.deleted && o.page == page && is_point_kind(&o.kind))) =>
+                            && circle.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| !o.deleted && o.page == page && o.kind.is_circle())
+                            && [start, end].iter().all(|&&id| id.checked_sub(1).and_then(|index| objects.get(index)).is_some_and(|o| !o.deleted && o.page == page && is_point_kind(&o.kind))) =>
                     {
                         Kind::ArcOnCircle(*circle, *start, *end)
                     }
@@ -3414,7 +3395,7 @@ impl Document {
             measurement_names: Default::default(),
             evaluation_context: None,
             sampling_plans: Default::default(),
-            original: b.to_vec(),
+            original: std::sync::Arc::from(b),
             run_font_families: Vec::new(),
             source_count,
             last_moved_object: None,

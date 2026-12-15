@@ -341,8 +341,8 @@ impl Document {
             expanded[record.data.start + 8..record.data.start + 10]
                 .copy_from_slice(&page_marker.to_le_bytes());
         }
-        let mut working = self.clone();
-        working.original = expanded;
+        let mut working = self.clone_for_evaluation();
+        working.original = std::sync::Arc::from(expanded);
         working.encode()
     }
     fn multi_page_local_reference(
@@ -1805,7 +1805,7 @@ impl Document {
             return Err("Multi-page state edit changes the document structure".into());
         }
         let rs = records(&self.original)?;
-        let mut out = self.original.clone();
+        let mut out = self.original.to_vec();
         let mut numeric_edits = Vec::new();
         let changed_parameters = original
             .objects

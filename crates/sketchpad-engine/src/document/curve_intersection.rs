@@ -234,7 +234,7 @@ impl Document {
         let mut seen = BTreeSet::new();
         numeric_inputs(self, first_definition, &mut seen, &mut inputs)?;
         numeric_inputs(self, second_definition, &mut seen, &mut inputs)?;
-        let mut evaluation = self.clone();
+        let mut evaluation = self.clone_for_evaluation();
         evaluation
             .freeze_scoped_evaluation_inputs(self, &inputs.into_iter().collect::<Vec<_>>())?;
         let minimum = first_min.max(second_min);
