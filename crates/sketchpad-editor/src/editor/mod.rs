@@ -71,7 +71,7 @@ pub(super) enum PolygonToolMode {
     EdgesOnly,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tool {
     Select,
     RotateArrow,
@@ -290,6 +290,7 @@ struct Editor {
     clipboard: Option<Clipboard>,
     image_textures: HashMap<usize, egui::TextureHandle>,
     tool: Tool,
+    toolbox: chrome::ToolboxState,
     pending: Option<usize>,
     polygon_vertices: Vec<usize>,
     marker_angle_points: Vec<usize>,
@@ -432,6 +433,7 @@ impl Editor {
             clipboard: None,
             image_textures: HashMap::new(),
             tool: Tool::Select,
+            toolbox: chrome::ToolboxState::default(),
             pending: None,
             polygon_vertices: Vec::new(),
             marker_angle_points: Vec::new(),

@@ -253,6 +253,7 @@ impl Editor {
                 if response.clicked()
                     && let Some(p) = response.interact_pointer_pos()
                 {
+                    self.toolbox.open_flyout = None;
                     let multi = ui.input(|i| i.modifiers.shift);
                     self.click(&vp, p, multi);
                 }

@@ -25,6 +25,7 @@ impl Editor {
                 self.polygon_vertices.clear();
                 self.marker_angle_points.clear();
                 self.arrow_drag_anchor = None;
+                self.toolbox.open_flyout = None;
                 self.ink.cancel_active();
                 if matches!(self.tool, super::Tool::Custom(_)) {
                     self.cancel_custom_tool();
@@ -53,6 +54,14 @@ impl Editor {
             }
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
                 self.select_all_matching_tool();
+            }
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::T,
+                )
+            }) {
+                self.show_text_palette = !self.show_text_palette;
             }
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::H)) {
                 self.doc.set_selected_visibility(false);
@@ -114,13 +123,15 @@ impl Editor {
             self.clear_selected();
         }
         self.menu_ui(root);
-        self.motion_controller_ui(root);
+        // Bottom docked bars (status -> text palette -> symbol bar) span full
+        // window width beneath the left toolbox, matching GSP5's CFormatBar layout.
+        self.status_ui(root);
         self.text_palette_ui(root);
         self.symbol_palette_ui(root);
-        self.script_view_ui(root);
         self.tool_strip_ui(root);
-        self.status_ui(root);
         self.page_tabs_ui(root);
+        self.motion_controller_ui(root);
+        self.script_view_ui(root);
         self.tools_ui(root);
         self.about_ui(root);
         let rect = self.canvas_ui(root);

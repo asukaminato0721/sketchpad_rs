@@ -97,53 +97,50 @@ impl Editor {
         if !self.show_text_palette {
             return;
         }
+        let active_style = self
+            .doc
+            .selected
+            .iter()
+            .find_map(|id| self.doc.text_font_state(*id));
+        let size_label = active_style
+            .as_ref()
+            .map_or_else(|| "16".to_owned(), |style| style.size_code.to_string());
 
-        let mut open = true;
-        egui::Window::new(tr("Text Palette"))
-            .id(egui::Id::new("Text Palette"))
-            .default_pos(egui::pos2(220., 175.))
+        egui::Panel::bottom("text_palette")
             .resizable(false)
-            .open(&mut open)
-            .show(root.ctx(), |ui| {
-                if let Some(style) = self
-                    .doc
-                    .selected
-                    .iter()
-                    .find_map(|id| self.doc.text_font_state(*id))
-                {
-                    ui.label(tr(format!("{} — {} pt", style.family, style.size_code)));
-                } else {
-                    ui.label(tr("Select text, an object label, or a numeric caption."));
-                }
-                ui.horizontal(|ui| {
-                    for (label, command) in [
-                        ("Bold", TextStyleCommand::Bold),
-                        ("Italic", TextStyleCommand::Italic),
-                        ("Underline", TextStyleCommand::Underline),
-                    ] {
-                        if ui.button(tr(label)).clicked() {
-                            self.apply_selected_text_style(command);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Smaller")).clicked() {
-                        self.apply_selected_text_style(TextStyleCommand::DecreaseSize);
-                    }
-                    if ui.button(tr("Larger")).clicked() {
-                        self.apply_selected_text_style(TextStyleCommand::IncreaseSize);
-                    }
-                });
+            .frame(
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_gray(236))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .stroke(egui::Stroke::new(1., egui::Color32::from_gray(185))),
+            )
+            .show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.text_font_input)
+                            .desired_width(130.)
                             .hint_text(tr("Font family")),
                     );
                     if ui.button(tr("Apply Font")).clicked() {
                         self.apply_selected_text_family();
                     }
-                });
-                ui.horizontal(|ui| {
+                    ui.separator();
+                    if ui
+                        .add_sized(egui::vec2(24., 22.), egui::Button::new("−"))
+                        .on_hover_text(tr("Smaller"))
+                        .clicked()
+                    {
+                        self.apply_selected_text_style(TextStyleCommand::DecreaseSize);
+                    }
+                    ui.label(format!("{size_label} pt"));
+                    if ui
+                        .add_sized(egui::vec2(24., 22.), egui::Button::new("+"))
+                        .on_hover_text(tr("Larger"))
+                        .clicked()
+                    {
+                        self.apply_selected_text_style(TextStyleCommand::IncreaseSize);
+                    }
+                    ui.separator();
                     for (label, color) in [
                         (
                             "Black",
@@ -188,9 +185,10 @@ impl Editor {
                     ] {
                         let swatch = egui::Color32::from_rgb(color.red, color.green, color.blue);
                         if ui
-                            .add(
+                            .add_sized(
+                                egui::vec2(22., 22.),
                                 egui::Button::new(egui::RichText::new("■").color(swatch))
-                                    .fill(egui::Color32::from_gray(236)),
+                                    .fill(egui::Color32::from_gray(244)),
                             )
                             .on_hover_text(tr(label))
                             .clicked()
@@ -198,15 +196,60 @@ impl Editor {
                             self.apply_selected_color(color, false);
                         }
                     }
+                    ui.separator();
+                    let is_bold = active_style.as_ref().is_some_and(|s| s.bold);
+                    let is_italic = active_style.as_ref().is_some_and(|s| s.italic);
+                    let is_underline = active_style.as_ref().is_some_and(|s| s.underline);
                     if ui
-                        .selectable_label(self.show_symbol_palette, tr("Symbols…"))
+                        .add_sized(
+                            egui::vec2(26., 22.),
+                            egui::Button::new(egui::RichText::new("B").strong()).selected(is_bold),
+                        )
+                        .on_hover_text(tr("Bold"))
+                        .clicked()
+                    {
+                        self.apply_selected_text_style(TextStyleCommand::Bold);
+                    }
+                    if ui
+                        .add_sized(
+                            egui::vec2(26., 22.),
+                            egui::Button::new(egui::RichText::new("I").italics())
+                                .selected(is_italic),
+                        )
+                        .on_hover_text(tr("Italic"))
+                        .clicked()
+                    {
+                        self.apply_selected_text_style(TextStyleCommand::Italic);
+                    }
+                    if ui
+                        .add_sized(
+                            egui::vec2(26., 22.),
+                            egui::Button::new(egui::RichText::new("U").underline())
+                                .selected(is_underline),
+                        )
+                        .on_hover_text(tr("Underline"))
+                        .clicked()
+                    {
+                        self.apply_selected_text_style(TextStyleCommand::Underline);
+                    }
+                    ui.separator();
+                    if ui
+                        .add_sized(
+                            egui::vec2(42., 22.),
+                            egui::Button::new("π/2").selected(self.show_symbol_palette),
+                        )
+                        .on_hover_text(tr("Symbol Palette"))
                         .clicked()
                     {
                         self.show_symbol_palette = !self.show_symbol_palette;
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").clicked() {
+                            self.show_text_palette = false;
+                        }
+                    });
                 });
             });
-        self.show_text_palette = open;
     }
 
     pub(super) fn insert_math_symbol(&mut self, symbol: &str) {
@@ -252,13 +295,15 @@ impl Editor {
         if !self.show_symbol_palette {
             return;
         }
-        let mut open = true;
-        egui::Window::new(tr("Symbol Palette"))
-            .id(egui::Id::new("Symbol Palette"))
-            .default_pos(egui::pos2(220., 335.))
+        egui::Panel::bottom("symbol_palette")
             .resizable(false)
-            .open(&mut open)
-            .show(root.ctx(), |ui| {
+            .frame(
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_gray(242))
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .stroke(egui::Stroke::new(1., egui::Color32::from_gray(195))),
+            )
+            .show(root, |ui| {
                 ui.horizontal(|ui| {
                     for group in SymbolGroup::ALL {
                         if ui
@@ -268,23 +313,26 @@ impl Editor {
                             self.symbol_palette_group = group;
                         }
                     }
-                });
-                ui.separator();
-                let symbols = self.symbol_palette_group.symbols();
-                for row in symbols.chunks(8) {
-                    ui.horizontal(|ui| {
-                        for &sym in row {
-                            if ui
-                                .add_sized(egui::vec2(28., 24.), egui::Button::new(sym))
-                                .clicked()
-                            {
-                                self.insert_math_symbol(sym);
+                    ui.separator();
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for &sym in self.symbol_palette_group.symbols() {
+                                if ui
+                                    .add_sized(egui::vec2(24., 22.), egui::Button::new(sym))
+                                    .clicked()
+                                {
+                                    self.insert_math_symbol(sym);
+                                }
                             }
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").clicked() {
+                            self.show_symbol_palette = false;
                         }
                     });
-                }
+                });
             });
-        self.show_symbol_palette = open;
     }
 }
 
