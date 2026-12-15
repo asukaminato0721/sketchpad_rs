@@ -42,6 +42,7 @@ impl Editor {
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                     egui::Key::Z,
                 ) || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+                    || input.consume_key(egui::Modifiers::COMMAND, egui::Key::R)
             }) {
                 if self.doc.redo_len() > 0 {
                     self.apply_history(true);
@@ -51,6 +52,32 @@ impl Editor {
                 && self.doc.undo_len() > 0
             {
                 self.apply_history(false);
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+                if self.doc.dirty {
+                    self.pending_action = Some(super::PendingAction::New);
+                } else {
+                    self.replace_document(sketchpad_engine::document::Document::new());
+                }
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+                if self.doc.dirty {
+                    self.pending_action = Some(super::PendingAction::Quit);
+                } else {
+                    self.exit_requested = true;
+                }
+            }
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::D,
+                )
+            }) {
+                self.document_options_page = self.doc.active_page;
+                self.page_name_draft = self.doc.page_names[self.doc.active_page]
+                    .clone()
+                    .unwrap_or_default();
+                self.document_options_dialog = true;
             }
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
                 self.select_all_matching_tool();
@@ -63,10 +90,56 @@ impl Editor {
             }) {
                 self.show_text_palette = !self.show_text_palette;
             }
-            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::H)) {
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::H,
+                )
+            }) {
+                self.doc.show_all_hidden();
+            } else if root
+                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::H))
+            {
                 self.doc.set_selected_visibility(false);
                 self.selection_order
                     .retain(|id| self.doc.selected.contains(id));
+            }
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::E,
+                )
+            }) {
+                self.trace_marks.clear();
+                self.status = "Erased traces".into();
+            }
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::I,
+                )
+            }) {
+                self.intersection();
+            }
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::P,
+                )
+            }) {
+                self.dialogs.parameter_name_draft = "a".into();
+                self.dialogs.parameter_value_draft = "1".into();
+                self.dialogs.named_parameter_dialog = true;
+            } else if root
+                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
+            {
+                self.polygon_interior();
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                self.begin_function_dialog(false, None);
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+                self.begin_function_dialog(true, None);
             }
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
                 self.pair(0);

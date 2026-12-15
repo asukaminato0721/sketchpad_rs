@@ -668,5 +668,9 @@
   "Apply All Steps": "应用所有现有步骤",
   "Save as Web Page…": "另存为网页…",
   "Preferences are saved automatically.": "偏好设置会自动保存。",
-  "click again or right-click for variants": "再次点击或右键展开子工具"
+  "click again or right-click for variants": "再次点击或右键展开子工具",
+  "Import / Export": "导入 / 导出",
+  "Layer & Detail": "层次与分辨率",
+  "Show Grid": "显示网格",
+  "Dotted Grid": "点状网格"
 }

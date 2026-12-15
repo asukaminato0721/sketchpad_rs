@@ -12,13 +12,22 @@ use sketchpad_engine::graph::GridForm;
 use sketchpad_engine::plot_points_records::PlotPointsMode;
 use sketchpad_engine::style_records::{LinePattern, LineWidth, PointStyle, RgbColor};
 
+fn menu_btn(label: impl Into<egui::WidgetText>, shortcut: &str) -> egui::Button<'static> {
+    let btn = egui::Button::new(label.into());
+    if shortcut.is_empty() {
+        btn
+    } else {
+        btn.shortcut_text(shortcut)
+    }
+}
+
 impl Editor {
     pub(super) fn menu_ui(&mut self, root: &mut egui::Ui) {
         self.language.activate();
         egui::Panel::top("menu").show(root, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button(tr("File"), |ui| {
-                    if ui.button(tr("New")).clicked() {
+                    if ui.add(menu_btn(tr("New"), "Ctrl+N")).clicked() {
                         if self.doc.dirty {
                             self.pending_action = Some(PendingAction::New);
                         } else {
@@ -26,15 +35,7 @@ impl Editor {
                         }
                         ui.close();
                     }
-                    if ui.button(tr("Close")).clicked() {
-                        if self.doc.dirty {
-                            self.pending_action = Some(PendingAction::New);
-                        } else {
-                            self.replace_document(Document::new());
-                        }
-                        ui.close();
-                    }
-                    if ui.button(tr("Open…")).clicked() {
+                    if ui.add(menu_btn(tr("Open…"), "Ctrl+O")).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("Sketchpad document", &["gsp"])
                             .pick_file()
@@ -55,18 +56,36 @@ impl Editor {
                         }
                         ui.close();
                     }
-                    if ui.button(tr("Import PNG Picture…")).clicked() {
-                        self.import_picture();
-                        ui.close();
-                    }
-                    if ui.button(tr("Save")).clicked() {
+                    ui.separator();
+                    if ui.add(menu_btn(tr("Save"), "Ctrl+S")).clicked() {
                         self.save(false);
                         ui.close();
                     }
-                    if ui.button(tr("Save As…")).clicked() {
+                    if ui.add(menu_btn(tr("Save As…"), "Shift+Ctrl+S")).clicked() {
                         self.save(true);
                         ui.close();
                     }
+                    if ui.add(menu_btn(tr("Close"), "Ctrl+W")).clicked() {
+                        if self.doc.dirty {
+                            self.pending_action = Some(PendingAction::New);
+                        } else {
+                            self.replace_document(Document::new());
+                        }
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .add(menu_btn(tr("Document Options…"), "Shift+Ctrl+D"))
+                        .clicked()
+                    {
+                        self.document_options_page = self.doc.active_page;
+                        self.page_name_draft = self.doc.page_names[self.doc.active_page]
+                            .clone()
+                            .unwrap_or_default();
+                        self.document_options_dialog = true;
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button(tr("Page Setup…")).clicked() {
                         self.page_setup_dialog = true;
                         ui.close();
@@ -77,31 +96,32 @@ impl Editor {
                         self.print_preview_dialog = true;
                         ui.close();
                     }
-                    if ui.button(tr("Export SVG…")).clicked() {
-                        self.pending_output = Some(OutputAction::Svg);
-                        ui.close();
-                    }
-                    if ui.button(tr("Save as Web Page…")).clicked() {
-                        self.pending_output = Some(OutputAction::Html);
-                        ui.close();
-                    }
-                    if ui.button(tr("Export PDF…")).clicked() {
-                        self.pending_output = Some(OutputAction::Pdf);
-                        ui.close();
-                    }
                     if ui.button(tr("Print…")).clicked() {
                         self.pending_output = Some(OutputAction::Print);
                         ui.close();
                     }
-                    if ui.button(tr("Document Options…")).clicked() {
-                        self.document_options_page = self.doc.active_page;
-                        self.page_name_draft = self.doc.page_names[self.doc.active_page]
-                            .clone()
-                            .unwrap_or_default();
-                        self.document_options_dialog = true;
-                        ui.close();
-                    }
-                    if ui.button(tr("Quit")).clicked() {
+                    ui.separator();
+                    ui.menu_button(tr("Import / Export"), |ui| {
+                        if ui.button(tr("Import PNG Picture…")).clicked() {
+                            self.import_picture();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr("Export SVG…")).clicked() {
+                            self.pending_output = Some(OutputAction::Svg);
+                            ui.close();
+                        }
+                        if ui.button(tr("Save as Web Page…")).clicked() {
+                            self.pending_output = Some(OutputAction::Html);
+                            ui.close();
+                        }
+                        if ui.button(tr("Export PDF…")).clicked() {
+                            self.pending_output = Some(OutputAction::Pdf);
+                            ui.close();
+                        }
+                    });
+                    ui.separator();
+                    if ui.add(menu_btn(tr("Quit"), "Ctrl+Q")).clicked() {
                         if self.doc.dirty {
                             self.pending_action = Some(PendingAction::Quit);
                         } else {
@@ -111,6 +131,38 @@ impl Editor {
                     }
                 });
                 ui.menu_button(tr("Edit"), |ui| {
+                    if ui
+                        .add_enabled(self.doc.undo_len() > 0, menu_btn(tr("Undo"), "Ctrl+Z"))
+                        .clicked()
+                    {
+                        self.apply_history(false);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(self.doc.redo_len() > 0, menu_btn(tr("Redo"), "Ctrl+R"))
+                        .clicked()
+                    {
+                        self.apply_history(true);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add(menu_btn(tr("Cut"), "Ctrl+X")).clicked() {
+                        self.cut_selected();
+                        ui.close();
+                    }
+                    if ui.add(menu_btn(tr("Copy"), "Ctrl+C")).clicked() {
+                        self.copy_selected();
+                        ui.close();
+                    }
+                    if ui.add(menu_btn(tr("Paste"), "Ctrl+V")).clicked() {
+                        self.paste();
+                        ui.close();
+                    }
+                    if ui.add(menu_btn(tr("Clear"), "Del")).clicked() {
+                        self.clear_selected();
+                        ui.close();
+                    }
+                    ui.separator();
                     ui.menu_button(tr("Action Buttons"), |ui| {
                         let targets: Vec<_> = self
                             .selection_order
@@ -251,6 +303,30 @@ impl Editor {
                             ui.close();
                         }
                     });
+                    let select_all_label = match self.tool {
+                        super::Tool::Point => "Select All Points",
+                        super::Tool::Segment => "Select All Segments",
+                        super::Tool::Ray => "Select All Rays",
+                        super::Tool::Line => "Select All Lines",
+                        super::Tool::Circle => "Select All Circles",
+                        super::Tool::Polygon(_) => "Select All Polygons",
+                        super::Tool::Text => "Select All Text",
+                        super::Tool::Marker => "Select All Markers",
+                        _ => "Select All",
+                    };
+                    if ui.add(menu_btn(tr(select_all_label), "Ctrl+A")).clicked() {
+                        self.select_all_matching_tool();
+                        ui.close();
+                    }
+                    if ui.button(tr("Select Parents")).clicked() {
+                        self.select_related(false);
+                        ui.close();
+                    }
+                    if ui.button(tr("Select Children")).clicked() {
+                        self.select_related(true);
+                        ui.close();
+                    }
+                    ui.separator();
                     let crop_pair = if self.selection_order.len() == 2 {
                         let picture = self.selection_order.iter().copied().find(|id| {
                             self.doc.objects().get(id - 1).is_some_and(|object| {
@@ -294,6 +370,7 @@ impl Editor {
                         }
                         ui.close();
                     }
+                    ui.separator();
                     let split_point = (self.doc.selected.len() == 1)
                         .then(|| *self.doc.selected.iter().next().unwrap())
                         .filter(|&id| self.doc.can_split_point(id));
@@ -392,8 +469,10 @@ impl Editor {
                     if ui
                         .add_enabled(
                             edit_definition.is_some(),
-                            egui::Button::new(tr(
-                                edit_definition.map_or("Edit Definition", |(_, label)| label)),
+                            menu_btn(
+                                tr(edit_definition
+                                    .map_or("Edit Definition", |(_, label)| label)),
+                                "Ctrl+E",
                             ),
                         )
                         .clicked()
@@ -404,6 +483,7 @@ impl Editor {
                         }
                         ui.close();
                     }
+                    ui.separator();
                     let properties_id = (self.doc.selected.len() == 1)
                         .then(|| *self.doc.selected.iter().next().unwrap())
                         .filter(|id| {
@@ -419,91 +499,14 @@ impl Editor {
                         self.dialogs.properties_draft_for = None;
                         ui.close();
                     }
+                    ui.separator();
                     if ui.button(tr("Preferences…")).clicked() {
                         self.preferences_draft = self.preferences;
                         self.preferences_dialog = true;
                         ui.close();
                     }
-                    if ui
-                        .add_enabled(self.doc.undo_len() > 0, egui::Button::new(tr("Undo")))
-                        .clicked()
-                    {
-                        self.apply_history(false);
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(self.doc.redo_len() > 0, egui::Button::new(tr("Redo")))
-                        .clicked()
-                    {
-                        self.apply_history(true);
-                        ui.close();
-                    }
-                    if ui.button(tr("Cut")).clicked() {
-                        self.cut_selected();
-                        ui.close();
-                    }
-                    if ui.button(tr("Copy")).clicked() {
-                        self.copy_selected();
-                        ui.close();
-                    }
-                    if ui.button(tr("Paste")).clicked() {
-                        self.paste();
-                        ui.close();
-                    }
-                    if ui.button(tr("Clear")).clicked() {
-                        self.clear_selected();
-                        ui.close();
-                    }
-                    let select_all_label = match self.tool {
-                        super::Tool::Point => "Select All Points",
-                        super::Tool::Segment => "Select All Segments",
-                        super::Tool::Ray => "Select All Rays",
-                        super::Tool::Line => "Select All Lines",
-                        super::Tool::Circle => "Select All Circles",
-                        super::Tool::Polygon(_) => "Select All Polygons",
-                        super::Tool::Text => "Select All Text",
-                        super::Tool::Marker => "Select All Markers",
-                        _ => "Select All",
-                    };
-                    if ui.button(tr(select_all_label)).clicked() {
-                        self.select_all_matching_tool();
-                        ui.close();
-                    }
-                    if ui.button(tr("Select Parents")).clicked() {
-                        self.select_related(false);
-                        ui.close();
-                    }
-                    if ui.button(tr("Select Children")).clicked() {
-                        self.select_related(true);
-                        ui.close();
-                    }
                 });
                 ui.menu_button(tr("Display"), |ui| {
-                    ui.menu_button(tr("Text"), |ui| {
-                        if ui.button(tr("Font Family…")).clicked() {
-                            self.text_font_input = self
-                                .doc
-                                .selected
-                                .iter()
-                                .find_map(|id| self.doc.text_font_state(*id))
-                                .map(|style| style.family)
-                                .unwrap_or_else(|| "Tahoma".into());
-                            self.text_font_dialog = true;
-                            ui.close();
-                        }
-                        for (label, command) in [
-                            ("Bold", TextStyleCommand::Bold),
-                            ("Italic", TextStyleCommand::Italic),
-                            ("Underline", TextStyleCommand::Underline),
-                            ("Increase Size", TextStyleCommand::IncreaseSize),
-                            ("Decrease Size", TextStyleCommand::DecreaseSize),
-                        ] {
-                            if ui.button(tr(label)).clicked() {
-                                self.apply_selected_text_style(command);
-                                ui.close();
-                            }
-                        }
-                    });
                     ui.menu_button(tr("Point Style"), |ui| {
                         for (label, style) in [
                             ("Dot", PointStyle::Dot),
@@ -533,8 +536,7 @@ impl Editor {
                                 ui.close();
                             }
                         }
-                    });
-                    ui.menu_button(tr("Line Pattern"), |ui| {
+                        ui.separator();
                         for (label, pattern) in [
                             ("Solid", LinePattern::Solid),
                             ("Dashed", LinePattern::Dashed),
@@ -614,21 +616,46 @@ impl Editor {
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        ui.menu_button(tr("Color from Values"), |ui| {
+                            for (label, model) in [
+                                ("Spectrum", super::colorized::ColorModel::Spectrum),
+                                ("Grayscale", super::colorized::ColorModel::Grayscale),
+                                ("RGB (red, green, blue)", super::colorized::ColorModel::Rgb),
+                                ("HSV (hue, saturation, brightness)", super::colorized::ColorModel::Hsv),
+                            ] {
+                                if ui.button(tr(label)).clicked() {
+                                    self.colorize_selected(model);
+                                    ui.close();
+                                }
+                            }
+                        });
                     });
-                    ui.menu_button(tr("Color from Values"), |ui| {
-                        for (label, model) in [
-                            ("Spectrum", super::colorized::ColorModel::Spectrum),
-                            ("Grayscale", super::colorized::ColorModel::Grayscale),
-                            ("RGB (red, green, blue)", super::colorized::ColorModel::Rgb),
-                            ("HSV (hue, saturation, brightness)", super::colorized::ColorModel::Hsv),
+                    ui.menu_button(tr("Text"), |ui| {
+                        if ui.button(tr("Font Family…")).clicked() {
+                            self.text_font_input = self
+                                .doc
+                                .selected
+                                .iter()
+                                .find_map(|id| self.doc.text_font_state(*id))
+                                .map(|style| style.family)
+                                .unwrap_or_else(|| "Tahoma".into());
+                            self.text_font_dialog = true;
+                            ui.close();
+                        }
+                        for (label, command) in [
+                            ("Bold", TextStyleCommand::Bold),
+                            ("Italic", TextStyleCommand::Italic),
+                            ("Underline", TextStyleCommand::Underline),
+                            ("Increase Size", TextStyleCommand::IncreaseSize),
+                            ("Decrease Size", TextStyleCommand::DecreaseSize),
                         ] {
                             if ui.button(tr(label)).clicked() {
-                                self.colorize_selected(model);
+                                self.apply_selected_text_style(command);
                                 ui.close();
                             }
                         }
                     });
-
                     ui.menu_button(tr("Marker Style"), |ui| {
                         let marker_ids: Vec<usize> = self.doc.selected.iter().copied().collect();
                         let seg_markers: Vec<usize> = marker_ids
@@ -709,73 +736,80 @@ impl Editor {
                             ui.close();
                         }
                     });
-                    ui.separator();
-                    let has_filled = self.doc.selected.iter().any(|&id| {
-                        self.doc
-                            .objects()
-                            .get(id.saturating_sub(1))
-                            .is_some_and(|o| o.kind.is_filled_region() && o.interior_order.is_some())
+                    ui.menu_button(tr("Layer & Detail"), |ui| {
+                        let has_filled = self.doc.selected.iter().any(|&id| {
+                            self.doc
+                                .objects()
+                                .get(id.saturating_sub(1))
+                                .is_some_and(|o| {
+                                    o.kind.is_filled_region() && o.interior_order.is_some()
+                                })
+                        });
+                        if ui
+                            .add_enabled(has_filled, egui::Button::new(tr("Bring to Front")))
+                            .clicked()
+                        {
+                            self.status = match self.doc.reorder_selected_regions(true) {
+                                Ok(count) => format!("Brought {count} interior(s) to front"),
+                                Err(error) => error,
+                            };
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(has_filled, egui::Button::new(tr("Send to Back")))
+                            .clicked()
+                        {
+                            self.status = match self.doc.reorder_selected_regions(false) {
+                                Ok(count) => format!("Sent {count} interior(s) to back"),
+                                Err(error) => error,
+                            };
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr("Increase Resolution")).clicked() {
+                            self.status = match self.doc.adjust_selected_resolution(true) {
+                                Ok(count) => format!("Increased resolution on {count} object(s)"),
+                                Err(error) => error,
+                            };
+                            ui.close();
+                        }
+                        if ui.button(tr("Decrease Resolution")).clicked() {
+                            self.status = match self.doc.adjust_selected_resolution(false) {
+                                Ok(count) => format!("Decreased resolution on {count} object(s)"),
+                                Err(error) => error,
+                            };
+                            ui.close();
+                        }
+                        if ui.button(tr("Increase Iterations")).clicked() {
+                            self.status = match self.doc.adjust_selected_iteration_depth(1) {
+                                Ok(count) => format!("Increased depth on {count} iteration(s)"),
+                                Err(error) => error,
+                            };
+                            ui.close();
+                        }
+                        if ui.button(tr("Decrease Iterations")).clicked() {
+                            self.status = match self.doc.adjust_selected_iteration_depth(-1) {
+                                Ok(count) => format!("Decreased depth on {count} iteration(s)"),
+                                Err(error) => error,
+                            };
+                            ui.close();
+                        }
                     });
-                    if ui
-                        .add_enabled(has_filled, egui::Button::new(tr("Bring to Front")))
-                        .clicked()
-                    {
-                        self.status = match self.doc.reorder_selected_regions(true) {
-                            Ok(count) => format!("Brought {count} interior(s) to front"),
-                            Err(error) => error,
-                        };
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(has_filled, egui::Button::new(tr("Send to Back")))
-                        .clicked()
-                    {
-                        self.status = match self.doc.reorder_selected_regions(false) {
-                            Ok(count) => format!("Sent {count} interior(s) to back"),
-                            Err(error) => error,
-                        };
-                        ui.close();
-                    }
-                    if ui.button(tr("Increase Resolution")).clicked() {
-                        self.status = match self.doc.adjust_selected_resolution(true) {
-                            Ok(count) => format!("Increased resolution on {count} object(s)"),
-                            Err(error) => error,
-                        };
-                        ui.close();
-                    }
-                    if ui.button(tr("Decrease Resolution")).clicked() {
-                        self.status = match self.doc.adjust_selected_resolution(false) {
-                            Ok(count) => format!("Decreased resolution on {count} object(s)"),
-                            Err(error) => error,
-                        };
-                        ui.close();
-                    }
-                    if ui.button(tr("Increase Iterations")).clicked() {
-                        self.status = match self.doc.adjust_selected_iteration_depth(1) {
-                            Ok(count) => format!("Increased depth on {count} iteration(s)"),
-                            Err(error) => error,
-                        };
-                        ui.close();
-                    }
-                    if ui.button(tr("Decrease Iterations")).clicked() {
-                        self.status = match self.doc.adjust_selected_iteration_depth(-1) {
-                            Ok(count) => format!("Decreased depth on {count} iteration(s)"),
-                            Err(error) => error,
-                        };
-                        ui.close();
-                    }
-
                     ui.separator();
-                    if ui.button(tr("Hide Objects")).clicked() {
+                    if ui.add(menu_btn(tr("Hide Objects"), "Ctrl+H")).clicked() {
                         self.doc.set_selected_visibility(false);
                         self.selection_order
                             .retain(|id| self.doc.selected.contains(id));
                         ui.close();
                     }
-                    if ui.button(tr("Show All Hidden")).clicked() {
+                    if ui
+                        .add(menu_btn(tr("Show All Hidden"), "Shift+Ctrl+H"))
+                        .clicked()
+                    {
                         self.doc.show_all_hidden();
                         ui.close();
                     }
+                    ui.separator();
                     let selected_labels = self
                         .doc
                         .selected
@@ -821,6 +855,7 @@ impl Editor {
                         self.reset_next_label();
                         ui.close();
                     }
+                    ui.separator();
                     let tracing = !self.doc.selected.is_empty()
                         && self
                             .doc
@@ -828,11 +863,14 @@ impl Editor {
                             .iter()
                             .all(|&id| self.doc.objects().get(id - 1).is_some_and(|o| o.tracing));
                     if ui
-                        .button(tr(if tracing {
-                            "Stop Tracing"
-                        } else {
-                            "Trace Objects"
-                        }))
+                        .add(menu_btn(
+                            tr(if tracing {
+                                "Stop Tracing"
+                            } else {
+                                "Trace Objects"
+                            }),
+                            "Ctrl+T",
+                        ))
                         .clicked()
                     {
                         self.status = match self.doc.set_selected_tracing(!tracing) {
@@ -842,7 +880,10 @@ impl Editor {
                         };
                         ui.close();
                     }
-                    if ui.button(tr("Erase Traces")).clicked() {
+                    if ui
+                        .add(menu_btn(tr("Erase Traces"), "Shift+Ctrl+E"))
+                        .clicked()
+                    {
                         self.trace_marks.clear();
                         self.status = "Erased traces".into();
                         ui.close();
@@ -946,27 +987,16 @@ impl Editor {
                         self.stop_animation();
                         ui.close();
                     }
+                    ui.separator();
                     if ui
-                        .button(tr(if self.show_motion_controller {
-                            "Hide Motion Controller"
-                        } else {
-                            "Show Motion Controller"
-                        }))
-                        .clicked()
-                    {
-                        self.show_motion_controller = !self.show_motion_controller;
-                        ui.close();
-                    }
-                    if ui.button(tr(if self.show_toolbox { "Hide Toolbox" } else { "Show Toolbox" })).clicked() {
-                        self.show_toolbox = !self.show_toolbox;
-                        ui.close();
-                    }
-                    if ui
-                        .button(tr(if self.show_text_palette {
-                            "Hide Text Palette"
-                        } else {
-                            "Show Text Palette"
-                        }))
+                        .add(menu_btn(
+                            tr(if self.show_text_palette {
+                                "Hide Text Palette"
+                            } else {
+                                "Show Text Palette"
+                            }),
+                            "Shift+Ctrl+T",
+                        ))
                         .clicked()
                     {
                         self.show_text_palette = !self.show_text_palette;
@@ -984,6 +1014,17 @@ impl Editor {
                         ui.close();
                     }
                     if ui
+                        .button(tr(if self.show_motion_controller {
+                            "Hide Motion Controller"
+                        } else {
+                            "Show Motion Controller"
+                        }))
+                        .clicked()
+                    {
+                        self.show_motion_controller = !self.show_motion_controller;
+                        ui.close();
+                    }
+                    if ui
                         .button(tr(if self.show_script_view {
                             "Hide Script View"
                         } else {
@@ -994,16 +1035,34 @@ impl Editor {
                         self.show_script_view = !self.show_script_view;
                         ui.close();
                     }
+                    if ui.button(tr(if self.show_toolbox { "Hide Toolbox" } else { "Show Toolbox" })).clicked() {
+                        self.show_toolbox = !self.show_toolbox;
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button(tr("Fit Sketch")).clicked() {
                         self.fit();
                         ui.close();
                     }
-                });                ui.menu_button(tr("Construct"), |ui| {
+                });
+                ui.menu_button(tr("Construct"), |ui| {
                     if ui.button(tr("Point on Object")).clicked() {
                         self.point_on_object();
                         ui.close();
                     }
-                    if ui.button(tr("Segment")).clicked() {
+                    if ui.add(menu_btn(tr("Midpoint"), "Ctrl+M")).clicked() {
+                        self.pair(2);
+                        ui.close();
+                    }
+                    if ui
+                        .add(menu_btn(tr("Intersection"), "Shift+Ctrl+I"))
+                        .clicked()
+                    {
+                        self.intersection();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add(menu_btn(tr("Segment"), "Ctrl+L")).clicked() {
                         self.pair(0);
                         ui.close();
                     }
@@ -1015,6 +1074,19 @@ impl Editor {
                         self.pair(3);
                         ui.close();
                     }
+                    if ui.button(tr("Parallel Line")).clicked() {
+                        self.derived_line(false);
+                        ui.close();
+                    }
+                    if ui.button(tr("Perpendicular Line")).clicked() {
+                        self.derived_line(true);
+                        ui.close();
+                    }
+                    if ui.button(tr("Angle Bisector")).clicked() {
+                        self.angle_bisector();
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button(tr("Circle by Center and Point")).clicked() {
                         self.pair(1);
                         ui.close();
@@ -1023,16 +1095,8 @@ impl Editor {
                         self.circle_by_segment();
                         ui.close();
                     }
-                    if ui.button(tr("Midpoint")).clicked() {
-                        self.pair(2);
-                        ui.close();
-                    }
-                    if ui.button(tr("Intersection")).clicked() {
-                        self.intersection();
-                        ui.close();
-                    }
-                    if ui.button(tr("Angle Bisector")).clicked() {
-                        self.angle_bisector();
+                    if ui.button(tr("Arc on Circle")).clicked() {
+                        self.arc_on_circle();
                         ui.close();
                     }
                     if ui.button(tr("Arc through 3 Points")).clicked() {
@@ -1043,8 +1107,9 @@ impl Editor {
                         self.center_arc();
                         ui.close();
                     }
-                    if ui.button(tr("Arc on Circle")).clicked() {
-                        self.arc_on_circle();
+                    ui.separator();
+                    if ui.add(menu_btn(tr("Polygon Interior"), "Ctrl+P")).clicked() {
+                        self.polygon_interior();
                         ui.close();
                     }
                     if ui.button(tr("Circle Interior")).clicked() {
@@ -1059,25 +1124,17 @@ impl Editor {
                         self.circular_segment_boundary();
                         ui.close();
                     }
-                    if ui.button(tr("Polygon Interior")).clicked() {
-                        self.polygon_interior();
-                        ui.close();
-                    }
+                    ui.separator();
                     if ui.button(tr("Locus")).clicked() {
                         self.construct_locus();
                         ui.close();
                     }
-                    if ui.button(tr("Parallel Line")).clicked() {
-                        self.derived_line(false);
-                        ui.close();
-                    }
-                    if ui.button(tr("Perpendicular Line")).clicked() {
-                        self.derived_line(true);
-                        ui.close();
-                    }
                 });
                 ui.menu_button(tr("Transform"), |ui| {
-                    if ui.button(tr("Mark Center")).clicked() {
+                    if ui
+                        .add(menu_btn(tr("Mark Center"), "Shift+Ctrl+F"))
+                        .clicked()
+                    {
                         self.mark_center_selected();
                         ui.close();
                     }
@@ -1101,22 +1158,24 @@ impl Editor {
                         self.mark_distance_selected();
                         ui.close();
                     }
+                    ui.separator();
                     if ui.button(tr("Translate…")).clicked() {
                         self.translate_dialog = true;
-                        ui.close();
-                    }
-                    if ui.button(tr("Reflect across Line")).clicked() {
-                        self.reflect_selected();
-                        ui.close();
-                    }
-                    if ui.button(tr("Dilate by Ratio…")).clicked() {
-                        self.dilate_dialog = true;
                         ui.close();
                     }
                     if ui.button(tr("Rotate…")).clicked() {
                         self.rotate_dialog = true;
                         ui.close();
                     }
+                    if ui.button(tr("Dilate by Ratio…")).clicked() {
+                        self.dilate_dialog = true;
+                        ui.close();
+                    }
+                    if ui.button(tr("Reflect across Line")).clicked() {
+                        self.reflect_selected();
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button(tr("Iterate…")).clicked() {
                         self.dialogs.iterate_dialog = true;
                         ui.close();
@@ -1171,6 +1230,43 @@ impl Editor {
                         self.measure_distance();
                         ui.close();
                     }
+                    if ui.button(tr("Perimeter")).clicked() {
+                        self.measure_perimeter();
+                        ui.close();
+                    }
+                    if ui.button(tr("Circumference")).clicked() {
+                        self.measure_shape(ShapeMeasure::Circumference);
+                        ui.close();
+                    }
+                    if ui.button(tr("Angle")).clicked() {
+                        self.measure_angle();
+                        ui.close();
+                    }
+                    if ui.button(tr("Area")).clicked() {
+                        self.measure_shape(ShapeMeasure::Area);
+                        ui.close();
+                    }
+                    if ui.button(tr("Arc Angle")).clicked() {
+                        self.measure_arc_angle();
+                        ui.close();
+                    }
+                    if ui.button(tr("Arc Length")).clicked() {
+                        self.measure_arc_length();
+                        ui.close();
+                    }
+                    if ui.button(tr("Radius")).clicked() {
+                        self.measure_shape(ShapeMeasure::Radius);
+                        ui.close();
+                    }
+                    if ui.button(tr("Ratio")).clicked() {
+                        self.measure_ratio();
+                        ui.close();
+                    }
+                    if ui.button(tr("Value of Point")).clicked() {
+                        self.measure_value_equation(false);
+                        ui.close();
+                    }
+                    ui.separator();
                     for (label, kind) in [
                         ("Coordinates", CoordinateMeasureKind::Coordinates),
                         ("Abscissa (x)", CoordinateMeasureKind::Abscissa),
@@ -1185,48 +1281,12 @@ impl Editor {
                             ui.close();
                         }
                     }
-                    if ui.button(tr("Ratio")).clicked() {
-                        self.measure_ratio();
-                        ui.close();
-                    }
-                    if ui.button(tr("Perimeter")).clicked() {
-                        self.measure_perimeter();
-                        ui.close();
-                    }
                     if ui.button(tr("Slope")).clicked() {
                         self.measure_slope();
                         ui.close();
                     }
-                    if ui.button(tr("Value of Point")).clicked() {
-                        self.measure_value_equation(false);
-                        ui.close();
-                    }
                     if ui.button(tr("Equation")).clicked() {
                         self.measure_value_equation(true);
-                        ui.close();
-                    }
-                    if ui.button(tr("Circumference")).clicked() {
-                        self.measure_shape(ShapeMeasure::Circumference);
-                        ui.close();
-                    }
-                    if ui.button(tr("Angle")).clicked() {
-                        self.measure_angle();
-                        ui.close();
-                    }
-                    if ui.button(tr("Radius")).clicked() {
-                        self.measure_shape(ShapeMeasure::Radius);
-                        ui.close();
-                    }
-                    if ui.button(tr("Area")).clicked() {
-                        self.measure_shape(ShapeMeasure::Area);
-                        ui.close();
-                    }
-                    if ui.button(tr("Arc Angle")).clicked() {
-                        self.measure_arc_angle();
-                        ui.close();
-                    }
-                    if ui.button(tr("Arc Length")).clicked() {
-                        self.measure_arc_length();
                         ui.close();
                     }
                     ui.separator();
@@ -1244,12 +1304,13 @@ impl Editor {
                     });
                 });
                 ui.menu_button(tr("Number"), |ui| {
-                    if ui.button(tr("Live Caption from Selection")).clicked() {
-                        self.add_selected_referenced_caption();
-                        ui.close();
-                    }
-                    if ui.button(tr("Attach Selected Value to Point")).clicked() {
-                        self.attach_numeric_label_selected();
+                    if ui
+                        .add(menu_btn(tr("New Named Parameter…"), "Shift+Ctrl+P"))
+                        .clicked()
+                    {
+                        self.dialogs.parameter_name_draft = "a".into();
+                        self.dialogs.parameter_value_draft = "1".into();
+                        self.dialogs.named_parameter_dialog = true;
                         ui.close();
                     }
                     if ui.button(tr("New Parameter (1.00)")).clicked() {
@@ -1262,12 +1323,6 @@ impl Editor {
                             Ok(id) => self.status = format!("Created parameter {id}"),
                             Err(error) => self.status = error,
                         }
-                        ui.close();
-                    }
-                    if ui.button(tr("New Named Parameter…")).clicked() {
-                        self.dialogs.parameter_name_draft = "a".into();
-                        self.dialogs.parameter_value_draft = "1".into();
-                        self.dialogs.named_parameter_dialog = true;
                         ui.close();
                     }
                     if ui.button(tr("Edit Selected Parameter…")).clicked() {
@@ -1286,7 +1341,8 @@ impl Editor {
                         }
                         ui.close();
                     }
-                    if ui.button(tr("Calculate…")).clicked() {
+                    ui.separator();
+                    if ui.add(menu_btn(tr("Calculate…"), "Alt+=")).clicked() {
                         self.dialogs.calculation_edit_id = None;
                         self.dialogs.calculation_draft = if self.doc.selected.len() >= 2 {
                             let ids = self.selection_order.iter().copied().filter(|id| self.doc.selected.contains(id)).collect::<Vec<_>>();
@@ -1316,6 +1372,7 @@ impl Editor {
                         self.dialogs.calculation_dialog = true;
                         ui.close();
                     }
+                    ui.separator();
                     if ui.button(tr("Tabulate Selected Parameter")).clicked() {
                         let pair_selected = self.doc.selected.len() == 2
                             && ["t[1]", "t[2]"].iter().all(|name| {
@@ -1363,10 +1420,12 @@ impl Editor {
                         }
                         ui.close();
                     }
-                    if ui.button(tr("New Function…")).clicked() {
+                    ui.separator();
+                    if ui.add(menu_btn(tr("New Function…"), "Ctrl+F")).clicked() {
                         self.begin_function_dialog(false, None);
                         ui.close();
                     }
+                    ui.separator();
                     let selected_function = if self.doc.selected.len() == 1 {
                         self.doc.selected.iter().copied().next().filter(|&id| {
                             self.doc.objects().get(id - 1).is_some_and(|object| {
@@ -1445,8 +1504,94 @@ impl Editor {
                         }
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button(tr("Live Caption from Selection")).clicked() {
+                        self.add_selected_referenced_caption();
+                        ui.close();
+                    }
+                    if ui.button(tr("Attach Selected Value to Point")).clicked() {
+                        self.attach_numeric_label_selected();
+                        ui.close();
+                    }
                 });
                 ui.menu_button(tr("Graph"), |ui| {
+                    if ui.button(self.define_coordinate_system_label()).clicked() {
+                        self.define_coordinate_system();
+                        ui.close();
+                    }
+                    if ui.button(tr("Mark Coordinate System")).clicked() {
+                        self.mark_coordinate_system();
+                        ui.close();
+                    }
+                    ui.add_enabled_ui(self.doc.active_coordinate_system().is_some(), |ui| {
+                        ui.menu_button(tr("Grid Form"), |ui| {
+                            for (form, label) in [
+                                (GridForm::Polar, "Polar"),
+                                (GridForm::Square, "Square"),
+                                (GridForm::Rectangular, "Rectangular"),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        self.doc.grid_form[self.doc.active_page] == form,
+                                        tr(label),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Err(error) = self.doc.set_grid_form(form) {
+                                        self.status = error;
+                                    }
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            let trigonometric = self.doc.axis_trigonometric();
+                            if ui
+                                .selectable_label(trigonometric, tr("Trigonometric X Axis"))
+                                .clicked()
+                            {
+                                if let Err(error) = self.doc.set_axis_trigonometric(!trigonometric)
+                                {
+                                    self.status = error;
+                                }
+                                ui.close();
+                            }
+                        });
+                    });
+                    ui.separator();
+                    let mut visible = self.doc.grid_enabled();
+                    if ui
+                        .add_enabled(
+                            self.doc.active_coordinate_system().is_some(),
+                            egui::Checkbox::new(&mut visible, tr("Show Grid")),
+                        )
+                        .changed()
+                    {
+                        self.doc.set_grid_visible(visible);
+                        ui.close();
+                    }
+                    let mut dotted = self.doc.grid_dotted[self.doc.active_page];
+                    if ui
+                        .add_enabled(
+                            self.doc.active_coordinate_system().is_some(),
+                            egui::Checkbox::new(&mut dotted, tr("Dotted Grid")),
+                        )
+                        .changed()
+                    {
+                        self.doc.set_grid_dotted(dotted);
+                        ui.close();
+                    }
+                    let mut snap = self.doc.snap_points[self.doc.active_page];
+                    if ui
+                        .add_enabled(
+                            self.doc.active_coordinate_system().is_some(),
+                            egui::Checkbox::new(&mut snap, tr("Snap Points")),
+                        )
+                        .changed()
+                    {
+                        self.doc.set_snap_points(snap);
+                        ui.close();
+                    }
+                    ui.separator();
                     let path = self.doc.selected.iter().copied()
                         .find(|&id| self.doc.can_plot_value_on_path(id));
                     if ui
@@ -1496,6 +1641,7 @@ impl Editor {
                         self.dialogs.plot_table_mode = PlotPointsMode::Cartesian;
                         ui.close();
                     }
+                    ui.separator();
                     let selected_function = self.doc.selected.iter().copied().find(|&id| {
                         self.doc.objects().get(id - 1).is_some_and(|o| {
                             !o.deleted
@@ -1506,11 +1652,14 @@ impl Editor {
                         })
                     });
                     if ui
-                        .button(tr(if selected_function.is_some() {
-                            "Plot Function"
-                        } else {
-                            "Plot New Function…"
-                        }))
+                        .add(menu_btn(
+                            tr(if selected_function.is_some() {
+                                "Plot Function"
+                            } else {
+                                "Plot New Function…"
+                            }),
+                            "Ctrl+G",
+                        ))
                         .clicked()
                     {
                         if let Some(definition) = selected_function {
@@ -1562,81 +1711,6 @@ impl Editor {
                             self.dialogs.parametric_max_draft = "1".into();
                             self.dialogs.parametric_dialog = true;
                         }
-                        ui.close();
-                    }
-                    if ui.button(self.define_coordinate_system_label()).clicked() {
-                        self.define_coordinate_system();
-                        ui.close();
-                    }
-                    if ui.button(tr("Mark Coordinate System")).clicked() {
-                        self.mark_coordinate_system();
-                        ui.close();
-                    }
-                    ui.add_enabled_ui(self.doc.active_coordinate_system().is_some(), |ui| {
-                        ui.menu_button(tr("Grid Form"), |ui| {
-                            for (form, label) in [
-                                (GridForm::Polar, "Polar"),
-                                (GridForm::Square, "Square"),
-                                (GridForm::Rectangular, "Rectangular"),
-                            ] {
-                                if ui
-                                    .selectable_label(
-                                        self.doc.grid_form[self.doc.active_page] == form,tr(
-                                        label),
-                                    )
-                                    .clicked()
-                                {
-                                    if let Err(error) = self.doc.set_grid_form(form) {
-                                        self.status = error;
-                                    }
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            let trigonometric = self.doc.axis_trigonometric();
-                            if ui
-                                .selectable_label(trigonometric,tr( "Trigonometric X Axis"))
-                                .clicked()
-                            {
-                                if let Err(error) = self.doc.set_axis_trigonometric(!trigonometric)
-                                {
-                                    self.status = error;
-                                }
-                                ui.close();
-                            }
-                        });
-                    });
-                    let mut visible = self.doc.grid_enabled();
-                    if ui
-                        .add_enabled(
-                            self.doc.active_coordinate_system().is_some(),
-                            egui::Checkbox::new(&mut visible, "Show Grid"),
-                        )
-                        .changed()
-                    {
-                        self.doc.set_grid_visible(visible);
-                        ui.close();
-                    }
-                    let mut dotted = self.doc.grid_dotted[self.doc.active_page];
-                    if ui
-                        .add_enabled(
-                            self.doc.active_coordinate_system().is_some(),
-                            egui::Checkbox::new(&mut dotted, "Dotted Grid"),
-                        )
-                        .changed()
-                    {
-                        self.doc.set_grid_dotted(dotted);
-                        ui.close();
-                    }
-                    let mut snap = self.doc.snap_points[self.doc.active_page];
-                    if ui
-                        .add_enabled(
-                            self.doc.active_coordinate_system().is_some(),
-                            egui::Checkbox::new(&mut snap, tr("Snap Points")),
-                        )
-                        .changed()
-                    {
-                        self.doc.set_snap_points(snap);
                         ui.close();
                     }
                 });
