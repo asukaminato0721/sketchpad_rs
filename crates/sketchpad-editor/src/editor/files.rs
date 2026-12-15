@@ -161,7 +161,7 @@ impl Editor {
         if self.page_setup_dialog {
             let before = self.page_setup;
             let mut close = false;
-            egui::Modal::new(egui::Id::new("page_setup")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("page_setup")).show(root.ctx(), |ui| {
                 ui.heading(tr("Page Setup"));
                 egui::ComboBox::from_label(tr("Paper"))
                     .selected_text(self.page_setup.paper_name())
@@ -218,7 +218,7 @@ impl Editor {
             let mut refresh = false;
             let mut print = false;
             egui::Window::new(tr("Print Preview"))
-                .id(egui::Id::new("Print Preview"))
+                .id(egui::Id::unique("Print Preview"))
                 .open(&mut open)
                 .default_size(egui::vec2(620., 720.))
                 .show(root.ctx(), |ui| {
@@ -242,7 +242,7 @@ impl Editor {
                     ui.separator();
                     if let Some(texture) = &self.print_preview_texture {
                         let available = ui.available_size();
-                        let source = texture.size_vec2();
+                        let source = texture.resolution_vec2();
                         let factor = (available.x / source.x)
                             .min(available.y / source.y)
                             .min(1.0);

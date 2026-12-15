@@ -8,7 +8,7 @@ impl Editor {
         if let Some(path) = self.dialogs.plot_axis_dialog {
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("plot_axis_value")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("plot_axis_value")).show(root.ctx(), |ui| {
                 ui.heading(tr("Plot Value on Path"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Value"));
@@ -67,7 +67,7 @@ impl Editor {
         if let Some(mut mode) = self.dialogs.plot_points_dialog {
             let mut apply = false;
             let mut done = false;
-            egui::Modal::new(egui::Id::new("plot_points")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("plot_points")).show(root.ctx(), |ui| {
                 ui.set_min_width(300.);
                 ui.heading(tr("Plot Points"));
                 ui.add_space(4.);
@@ -148,7 +148,7 @@ impl Editor {
         if let Some(table) = self.dialogs.plot_table_dialog {
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("plot_table_data")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("plot_table_data")).show(root.ctx(), |ui| {
                 ui.heading(tr("Plot Table Data"));
                 ui.label(tr("First coordinate: t₂"));
                 ui.label(tr("Second coordinate: t₁"));

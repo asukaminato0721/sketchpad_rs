@@ -356,7 +356,7 @@ impl Editor {
         }
         let mut open = true;
         egui::Window::new(tr("Script View"))
-            .id(egui::Id::new("Script View"))
+            .id(egui::Id::unique("Script View"))
             .default_pos(egui::pos2(260., 95.))
             .default_width(360.)
             .default_height(420.)
@@ -491,7 +491,7 @@ impl Editor {
         }
         let mut create = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("create_custom_tool")).show(root.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("create_custom_tool")).show(root.ctx(), |ui| {
             ui.heading(tr("Create New Tool"));
             ui.label(tr("Use the selected construction to define a custom tool."));
             ui.horizontal(|ui| {

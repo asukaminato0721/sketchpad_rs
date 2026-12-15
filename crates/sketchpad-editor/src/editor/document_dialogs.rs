@@ -13,7 +13,7 @@ impl Editor {
             let mut move_down = false;
             let mut close = false;
             let mut selected_page = self.document_options_page;
-            egui::Modal::new(egui::Id::new("document_options")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("document_options")).show(root.ctx(), |ui| {
                 ui.set_min_width(360.);
                 ui.heading(tr("Document Options"));
                 ui.add_space(4.);
@@ -174,7 +174,7 @@ impl Editor {
                         && matches!(object.kind, Kind::LinkPageButton { target_page, .. } if target_page == page)
                 })
                 .count();
-            egui::Modal::new(egui::Id::new("remove_page_confirmation")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("remove_page_confirmation")).show(root.ctx(), |ui| {
                 ui.heading(tr(format!("Remove page {}?", page + 1)));
                 ui.label(tr(
                     "The page and its objects will be removed from this sketch.",
@@ -216,7 +216,7 @@ impl Editor {
                 Cancel,
             }
             let mut decision = None;
-            egui::Modal::new(egui::Id::new("unsaved_changes")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("unsaved_changes")).show(root.ctx(), |ui| {
                 ui.heading(tr("Unsaved changes"));
                 ui.label(tr("Save this sketch before continuing?"));
                 ui.horizontal(|ui| {

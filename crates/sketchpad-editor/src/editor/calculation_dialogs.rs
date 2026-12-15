@@ -360,7 +360,7 @@ impl Editor {
                 "Use the keypad, keyboard, or Values/Functions menus to build an expression."
             };
             let mut outcome = KeypadOutcome::None;
-            egui::Modal::new(egui::Id::new("calculation_expression")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("calculation_expression")).show(root.ctx(), |ui| {
                 outcome = expression_keypad_ui(
                     ui,
                     if edit_id.is_some() {
@@ -524,7 +524,7 @@ impl Editor {
         if self.dialogs.iterate_dialog {
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("point_iteration")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("point_iteration")).show(root.ctx(), |ui| {
                 ui.heading(tr("Iterate"));
                 ui.label(tr("Select a free seed point and its translated, rotated, dilated, or reflected image. Add a scalar parameter or calculation for live point depth, or their segment or circle with an optional depth value. Rays also accept a scalar parameter or calculation for live depth."));
                 ui.label(tr("For other carried shapes, select a seed point, its transformed image, and the circles, polygons, arcs, rays or lines to repeat. Derived seed points are supported. An optional scalar depth value updates the number of images live."));
@@ -556,7 +556,7 @@ impl Editor {
         if self.dialogs.named_parameter_dialog {
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("named_parameter")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("named_parameter")).show(root.ctx(), |ui| {
                 ui.set_min_width(290.);
                 ui.heading(tr("New Parameter"));
                 ui.add_space(4.);
@@ -641,7 +641,7 @@ impl Editor {
         if let Some(id) = self.dialogs.parameter_value_dialog {
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("parameter_value")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("parameter_value")).show(root.ctx(), |ui| {
                 ui.heading(tr(format!("Edit parameter {id}")));
                 ui.horizontal(|ui| {
                     ui.label(tr("Value"));

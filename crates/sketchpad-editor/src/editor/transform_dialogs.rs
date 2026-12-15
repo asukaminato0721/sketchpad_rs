@@ -6,7 +6,7 @@ impl Editor {
         if self.text_font_dialog {
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("text_font_family")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("text_font_family")).show(root.ctx(), |ui| {
                 ui.heading(tr("Font family"));
                 ui.text_edit_singleline(&mut self.text_font_input);
                 ui.horizontal(|ui| {
@@ -35,7 +35,7 @@ impl Editor {
             let mut mode = self.translation_mode;
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("polar_translation")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("polar_translation")).show(root.ctx(), |ui| {
                 ui.heading(tr("Translate point"));
                 ui.radio_value(
                     &mut mode,
@@ -154,7 +154,7 @@ impl Editor {
             let mut use_marked = self.dilation_use_marked;
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("dilation_ratio")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("dilation_ratio")).show(root.ctx(), |ui| {
                 ui.heading(tr("Dilate object"));
                 ui.radio_value(&mut use_marked, false, tr("Fixed ratio"));
                 ui.add_enabled_ui(
@@ -198,7 +198,7 @@ impl Editor {
             let mut use_marked = self.rotation_use_marked;
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("point_rotation")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("point_rotation")).show(root.ctx(), |ui| {
                 ui.heading(tr("Rotate"));
                 ui.radio_value(&mut use_marked, false, tr("Fixed angle"));
                 ui.add_enabled_ui(self.marked_angle.is_some(), |ui| {

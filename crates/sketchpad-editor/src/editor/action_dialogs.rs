@@ -280,27 +280,30 @@ impl Editor {
         if let Some(mut draft) = self.animation_button_dialog.clone() {
             let mut create = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("animation_button_settings")).show(root.ctx(), |ui| {
-                ui.heading(tr("Animation Button"));
-                if draft.targets.len() > 1 {
-                    ui.label(tr("Choose a target to set its motion:"));
-                    for (index, target) in draft.targets.iter().enumerate() {
-                        ui.selectable_value(
-                            &mut draft.selected,
-                            index,
-                            tr(format!("Object {target}")),
-                        );
+            egui::Modal::new(egui::Id::unique("animation_button_settings")).show(
+                root.ctx(),
+                |ui| {
+                    ui.heading(tr("Animation Button"));
+                    if draft.targets.len() > 1 {
+                        ui.label(tr("Choose a target to set its motion:"));
+                        for (index, target) in draft.targets.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut draft.selected,
+                                index,
+                                tr(format!("Object {target}")),
+                            );
+                        }
+                        ui.separator();
                     }
-                    ui.separator();
-                }
-                let target = draft.targets[draft.selected];
-                let settings = &mut draft.settings[draft.selected];
-                animation_settings_ui(&self.doc, ui, target, settings);
-                ui.horizontal(|ui| {
-                    create = ui.button(tr("Create")).clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
-                });
-            });
+                    let target = draft.targets[draft.selected];
+                    let settings = &mut draft.settings[draft.selected];
+                    animation_settings_ui(&self.doc, ui, target, settings);
+                    ui.horizontal(|ui| {
+                        create = ui.button(tr("Create")).clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
+                    });
+                },
+            );
             if cancel {
                 self.animation_button_dialog = None;
             } else if create {
@@ -332,7 +335,7 @@ impl Editor {
         if let Some(mut draft) = self.movement_button_dialog.clone() {
             let mut create = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("movement_button_settings")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("movement_button_settings")).show(root.ctx(), |ui| {
                 ui.heading(tr("Movement Button"));
                 for &(source, destination) in &draft.pairs {
                     ui.label(tr(format!(
@@ -366,7 +369,7 @@ impl Editor {
         if let Some(mut draft) = self.scroll_button_dialog {
             let mut create = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("scroll_button_settings")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("scroll_button_settings")).show(root.ctx(), |ui| {
                 ui.heading(tr("Scroll Button"));
                 scroll_settings_ui(ui, draft.target, &mut draft.placement);
                 ui.horizontal(|ui| {
@@ -391,7 +394,7 @@ impl Editor {
         if let Some(mut draft) = self.presentation_button_dialog.clone() {
             let mut create = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("presentation_button_settings")).show(
+            egui::Modal::new(egui::Id::unique("presentation_button_settings")).show(
                 root.ctx(),
                 |ui| {
                     ui.heading(tr("Presentation Button"));
@@ -428,7 +431,7 @@ impl Editor {
         if let Some(mut draft) = self.link_dialog.clone() {
             let mut create = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("link_button_settings")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("link_button_settings")).show(root.ctx(), |ui| {
                 ui.heading(tr("Link Button"));
                 link_settings_ui(&self.doc, ui, &mut draft);
                 ui.horizontal(|ui| {

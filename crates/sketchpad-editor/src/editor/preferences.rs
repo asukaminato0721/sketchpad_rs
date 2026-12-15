@@ -346,7 +346,7 @@ impl Editor {
         }
         let mut apply = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("preferences")).show(root.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("preferences")).show(root.ctx(), |ui| {
             ui.set_width(380.);
             ui.heading(tr("Preferences"));
             ui.add_space(4.);

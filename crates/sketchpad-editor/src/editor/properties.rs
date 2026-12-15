@@ -261,7 +261,7 @@ impl Editor {
         let mut edit_parameter = false;
         let mut navigate_to = None;
         egui::Window::new(tr("Properties"))
-            .id(egui::Id::new("object_properties"))
+            .id(egui::Id::unique("object_properties"))
             .open(&mut open)
             .resizable(true)
             .show(root.ctx(), |ui| {

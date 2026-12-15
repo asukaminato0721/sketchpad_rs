@@ -8,7 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
-egui = "0.36.2"
+egui = { version = "0.38.1", features = ["default_fonts"] }
 encoding_rs = "0.8.42"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 wgpu = "30.0.1"

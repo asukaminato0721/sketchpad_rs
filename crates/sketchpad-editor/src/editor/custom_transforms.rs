@@ -73,7 +73,7 @@ impl Editor {
         if let Some((seed, output)) = self.define_custom_transform_dialog {
             let mut create = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("define_custom_transform")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("define_custom_transform")).show(root.ctx(), |ui| {
                 ui.heading(tr("Define Custom Transform"));
                 ui.label(tr(format!("Point {seed} maps to point {output}")));
                 ui.horizontal(|ui| {
@@ -116,7 +116,7 @@ impl Editor {
                 .custom_transform_edit_selected
                 .min(count.saturating_sub(1));
             let selected = self.custom_transform_edit_selected;
-            egui::Modal::new(egui::Id::new("edit_custom_transforms")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("edit_custom_transforms")).show(root.ctx(), |ui| {
                 ui.heading(tr("Edit Custom Transforms"));
                 if count == 0 {
                     ui.label(tr("No custom transforms are defined."));

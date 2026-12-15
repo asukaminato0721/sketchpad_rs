@@ -1084,7 +1084,7 @@ mod tests {
     fn row_counts_include_expanded_branches_and_cycle_notices() {
         let mut graph = DependencyGraph::new(&editor().doc);
         graph.nodes.get_mut(&1).unwrap().parents = vec![3];
-        let namespace = egui::Id::new("count-test");
+        let namespace = egui::Id::unique("count-test");
         let mut outline = Outline::default();
         dependency_branch(&graph, 3, false, &mut vec![], &mut 256, &mut outline);
         let expanded = outline
@@ -1250,7 +1250,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        output = click(&mut editor, &ctx, egui::pos2(left - 12., row.y));
+        output = click(&mut editor, &ctx, egui::pos2(left - 20., row.y));
         // Complete the opening animation before inspecting nested rows.
         for _ in 0..5 {
             output = frame(&mut editor, &ctx, vec![]);

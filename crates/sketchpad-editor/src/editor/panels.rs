@@ -44,7 +44,7 @@ impl Editor {
         if self.show_motion_controller {
             let mut open = true;
             egui::Window::new(tr("Motion Controller"))
-                .id(egui::Id::new("Motion Controller"))
+                .id(egui::Id::unique("Motion Controller"))
                 .default_pos(egui::pos2(220., 45.))
                 .open(&mut open)
                 .show(root.ctx(), |ui| {
@@ -343,7 +343,7 @@ impl Editor {
         }
         let mut open = true;
         egui::Window::new(tr("Object Information"))
-            .id(egui::Id::new("object_information"))
+            .id(egui::Id::unique("object_information"))
             .default_width(380.)
             .default_height(620.)
             .open(&mut open)

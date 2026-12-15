@@ -498,7 +498,7 @@ impl Editor {
         if let Some(flyout) = self.toolbox.open_flyout {
             let variants = ToolboxState::flyout_variants(flyout);
             let mut chosen: Option<Tool> = None;
-            egui::Area::new(egui::Id::new("gsp5_tool_flyout"))
+            egui::Area::new(egui::Id::unique("gsp5_tool_flyout"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(self.toolbox.flyout_anchor)
                 .show(root.ctx(), |ui| {
@@ -574,7 +574,7 @@ impl Editor {
             return;
         }
         let mut close = false;
-        egui::Modal::new(egui::Id::new("about_sketchpad_rs")).show(root.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("about_sketchpad_rs")).show(root.ctx(), |ui| {
             ui.heading(tr("About Sketchpad RS"));
             ui.label(tr("Dynamic geometry editor for GSP4/GSP5 sketches."));
             close = ui.button(tr("Close")).clicked();

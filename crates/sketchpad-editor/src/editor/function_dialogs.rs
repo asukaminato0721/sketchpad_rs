@@ -129,7 +129,7 @@ impl Editor {
                 }
             }
             let mut outcome = KeypadOutcome::None;
-            egui::Modal::new(egui::Id::new("new_function")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("new_function")).show(root.ctx(), |ui| {
                 outcome = expression_keypad_ui(
                     ui,
                     if edit_id.is_some() {
@@ -187,7 +187,7 @@ impl Editor {
         if let Some((expression, plot, edit_id)) = self.dialogs.function_angle_dialog.clone() {
             let mut choice = None;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("function_angle_unit")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("function_angle_unit")).show(root.ctx(), |ui| {
                 ui.heading(tr("Angle unit for this function"));
                 ui.label(tr("The document currently uses degrees."));
                 ui.horizontal(|ui| {
@@ -225,7 +225,7 @@ impl Editor {
         if let Some(source) = self.dialogs.derivative_angle_dialog {
             let mut choice = None;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("derivative_angle_unit")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("derivative_angle_unit")).show(root.ctx(), |ui| {
                 ui.heading(tr("Angle unit for this derivative"));
                 ui.label(tr("The document currently uses degrees."));
                 ui.horizontal(|ui| {
@@ -264,7 +264,7 @@ impl Editor {
             };
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("plot_range")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("plot_range")).show(root.ctx(), |ui| {
                 ui.heading(tr("Plot properties"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Domain"));
@@ -371,7 +371,7 @@ impl Editor {
                 .collect::<Vec<_>>();
             let mut apply = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("parametric_curve")).show(root.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("parametric_curve")).show(root.ctx(), |ui| {
                 ui.heading(tr("Plot parametric curve"));
                 ui.horizontal(|ui| {
                     ui.label(tr("x(t) or r(t)"));
