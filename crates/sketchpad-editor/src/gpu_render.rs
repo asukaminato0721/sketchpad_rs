@@ -302,14 +302,112 @@ fn upload_growable_buffer(
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct MeshCacheKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewportCacheKey {
     vp_rect: [u32; 4],
     vp_scale: u32,
     vp_center: [u64; 2],
     size: [u32; 2],
     ppp: u32,
+}
+
+impl ViewportCacheKey {
+    fn from_frame(vp: &Viewport, size: [u32; 2], ppp: f32) -> Self {
+        Self {
+            vp_rect: [
+                vp.rect.min.x.to_bits(),
+                vp.rect.min.y.to_bits(),
+                vp.rect.max.x.to_bits(),
+                vp.rect.max.y.to_bits(),
+            ],
+            vp_scale: vp.scale.to_bits(),
+            vp_center: [vp.center.x.to_bits(), vp.center.y.to_bits()],
+            size,
+            ppp: ppp.to_bits(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MeshCacheKey {
+    viewport: ViewportCacheKey,
     selection_color: [u8; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TraceCacheKey {
+    viewport: ViewportCacheKey,
+    count: usize,
+    first_at: Option<std::time::Instant>,
+    last_at: Option<std::time::Instant>,
+}
+
+impl TraceCacheKey {
+    fn from_traces(
+        viewport: ViewportCacheKey,
+        traces: &[TraceSample],
+        fade_seconds: Option<f32>,
+    ) -> Option<Self> {
+        fade_seconds.is_none().then(|| Self {
+            viewport,
+            count: traces.len(),
+            first_at: traces.first().map(|sample| sample.created_at),
+            last_at: traces.last().map(|sample| sample.created_at),
+        })
+    }
+}
+
+#[derive(Default)]
+struct GpuLayer {
+    vertex_buffer: Option<(wgpu::Buffer, usize)>,
+    index_buffer: Option<(wgpu::Buffer, usize)>,
+    index_count: u32,
+}
+
+impl GpuLayer {
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertex_label: &'static str,
+        index_label: &'static str,
+        vertices: &[Vertex],
+        indices: &[u32],
+    ) {
+        self.index_count = indices.len() as u32;
+        if !vertices.is_empty() && !indices.is_empty() {
+            upload_growable_buffer(
+                device,
+                queue,
+                &mut self.vertex_buffer,
+                vertex_label,
+                wgpu::BufferUsages::VERTEX,
+                bytemuck::cast_slice(vertices),
+            );
+            upload_growable_buffer(
+                device,
+                queue,
+                &mut self.index_buffer,
+                index_label,
+                wgpu::BufferUsages::INDEX,
+                bytemuck::cast_slice(indices),
+            );
+        }
+    }
+
+    fn clear(&mut self) {
+        self.index_count = 0;
+    }
+
+    fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.index_count > 0
+            && let (Some((vbuf, _)), Some((ibuf, _))) = (&self.vertex_buffer, &self.index_buffer)
+        {
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.index_count, 0, 0..1);
+        }
+    }
 }
 
 pub struct GeometryRenderer {
@@ -317,13 +415,15 @@ pub struct GeometryRenderer {
     format: wgpu::TextureFormat,
     sample_count: u32,
     msaa_target: Option<(wgpu::TextureView, [u32; 2])>,
-    vertex_buffer: Option<(wgpu::Buffer, usize)>,
-    index_buffer: Option<(wgpu::Buffer, usize)>,
+    grid_layer: GpuLayer,
+    trace_layer: GpuLayer,
+    scene_layer: GpuLayer,
     scratch_vertices: Vec<Vertex>,
     scratch_indices: Vec<u32>,
+    screen_scratch: Vec<Pos2>,
     cached_doc: Option<std::sync::Arc<crate::document::EvaluatedDocument>>,
     cached_key: Option<MeshCacheKey>,
-    cached_index_count: u32,
+    cached_trace_key: Option<TraceCacheKey>,
 }
 
 pub struct RenderTarget<'a> {
@@ -397,13 +497,15 @@ impl GeometryRenderer {
             format,
             sample_count,
             msaa_target: None,
-            vertex_buffer: None,
-            index_buffer: None,
+            grid_layer: GpuLayer::default(),
+            trace_layer: GpuLayer::default(),
+            scene_layer: GpuLayer::default(),
             scratch_vertices: Vec::new(),
             scratch_indices: Vec::new(),
+            screen_scratch: Vec::new(),
             cached_doc: None,
             cached_key: None,
-            cached_index_count: 0,
+            cached_trace_key: None,
         }
     }
     pub fn render(
@@ -434,62 +536,97 @@ impl GeometryRenderer {
             size,
             pixels_per_point: ppp,
         } = target;
+        let viewport_key = ViewportCacheKey::from_frame(vp, size, ppp);
         let cache_key = MeshCacheKey {
-            vp_rect: [
-                vp.rect.min.x.to_bits(),
-                vp.rect.min.y.to_bits(),
-                vp.rect.max.x.to_bits(),
-                vp.rect.max.y.to_bits(),
-            ],
-            vp_scale: vp.scale.to_bits(),
-            vp_center: [vp.center.x.to_bits(), vp.center.y.to_bits()],
-            size,
-            ppp: ppp.to_bits(),
+            viewport: viewport_key,
             selection_color: preferences.selection_color,
         };
-        let cache_hit = traces.is_empty()
-            && self
-                .cached_doc
-                .as_ref()
-                .is_some_and(|cached| std::sync::Arc::ptr_eq(cached, doc))
+        let scale_x = 2.0 * ppp / size[0] as f32;
+        let scale_y = 2.0 * ppp / size[1] as f32;
+        let is_srgb = self.format.is_srgb();
+
+        let scene_cache_hit = self
+            .cached_doc
+            .as_ref()
+            .is_some_and(|cached| std::sync::Arc::ptr_eq(cached, doc))
             && self.cached_key.as_ref() == Some(&cache_key);
-        if !cache_hit {
+        if !scene_cache_hit {
             doc.prepare_locus_strokes(384);
             self.scratch_vertices.clear();
             self.scratch_indices.clear();
             let mut mesh = Mesh {
                 vertices: &mut self.scratch_vertices,
                 indices: &mut self.scratch_indices,
-                scale_x: 2.0 * ppp / size[0] as f32,
-                scale_y: 2.0 * ppp / size[1] as f32,
-                is_srgb: self.format.is_srgb(),
+                scale_x,
+                scale_y,
+                is_srgb,
             };
-            Self::build_mesh(&mut mesh, doc, vp, traces, &preferences);
-            self.cached_index_count = self.scratch_indices.len() as u32;
-            if !self.scratch_vertices.is_empty() && !self.scratch_indices.is_empty() {
-                upload_growable_buffer(
+            Self::build_grid_mesh(&mut mesh, doc, vp, &preferences);
+            self.grid_layer.upload(
+                device,
+                queue,
+                "sketch grid vertices",
+                "sketch grid indices",
+                &self.scratch_vertices,
+                &self.scratch_indices,
+            );
+
+            self.scratch_vertices.clear();
+            self.scratch_indices.clear();
+            let mut mesh = Mesh {
+                vertices: &mut self.scratch_vertices,
+                indices: &mut self.scratch_indices,
+                scale_x,
+                scale_y,
+                is_srgb,
+            };
+            Self::build_scene_mesh(&mut mesh, &mut self.screen_scratch, doc, vp, &preferences);
+            self.scene_layer.upload(
+                device,
+                queue,
+                "sketch scene vertices",
+                "sketch scene indices",
+                &self.scratch_vertices,
+                &self.scratch_indices,
+            );
+
+            self.cached_doc = Some(std::sync::Arc::clone(doc));
+            self.cached_key = Some(cache_key);
+        }
+
+        if traces.is_empty() {
+            self.trace_layer.clear();
+            self.cached_trace_key = None;
+        } else {
+            let trace_key =
+                TraceCacheKey::from_traces(viewport_key, traces, preferences.trace_fade_seconds);
+            let trace_cache_hit = trace_key.is_some() && self.cached_trace_key == trace_key;
+            if !trace_cache_hit {
+                self.scratch_vertices.clear();
+                self.scratch_indices.clear();
+                let mut mesh = Mesh {
+                    vertices: &mut self.scratch_vertices,
+                    indices: &mut self.scratch_indices,
+                    scale_x,
+                    scale_y,
+                    is_srgb,
+                };
+                Self::build_trace_mesh(
+                    &mut mesh,
+                    &mut self.screen_scratch,
+                    vp,
+                    traces,
+                    &preferences,
+                );
+                self.trace_layer.upload(
                     device,
                     queue,
-                    &mut self.vertex_buffer,
-                    "sketch vertices",
-                    wgpu::BufferUsages::VERTEX,
-                    bytemuck::cast_slice(&self.scratch_vertices),
+                    "sketch trace vertices",
+                    "sketch trace indices",
+                    &self.scratch_vertices,
+                    &self.scratch_indices,
                 );
-                upload_growable_buffer(
-                    device,
-                    queue,
-                    &mut self.index_buffer,
-                    "sketch indices",
-                    wgpu::BufferUsages::INDEX,
-                    bytemuck::cast_slice(&self.scratch_indices),
-                );
-            }
-            if traces.is_empty() {
-                self.cached_doc = Some(std::sync::Arc::clone(doc));
-                self.cached_key = Some(cache_key);
-            } else {
-                self.cached_doc = None;
-                self.cached_key = None;
+                self.cached_trace_key = trace_key;
             }
         }
         let bg = if self.format.is_srgb() {
@@ -552,9 +689,10 @@ impl GeometryRenderer {
             timestamp_writes: None,
             multiview_mask: None,
         });
-        if self.cached_index_count > 0
-            && let (Some((vbuf, _)), Some((ibuf, _))) = (&self.vertex_buffer, &self.index_buffer)
-        {
+        let has_any_geometry = self.grid_layer.index_count > 0
+            || self.trace_layer.index_count > 0
+            || self.scene_layer.index_count > 0;
+        if has_any_geometry {
             let x = (vp.rect.min.x * ppp).max(0.) as u32;
             let y = (vp.rect.min.y * ppp).max(0.) as u32;
             let right = (vp.rect.max.x * ppp).min(size[0] as f32) as u32;
@@ -562,22 +700,20 @@ impl GeometryRenderer {
             if right > x && bottom > y {
                 pass.set_scissor_rect(x, y, right - x, bottom - y);
                 pass.set_pipeline(&self.pipeline);
-                pass.set_vertex_buffer(0, vbuf.slice(..));
-                pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.cached_index_count, 0, 0..1);
+                self.grid_layer.draw(&mut pass);
+                self.trace_layer.draw(&mut pass);
+                self.scene_layer.draw(&mut pass);
             }
         }
     }
 
-    fn build_mesh(
+    fn build_grid_mesh(
         mesh: &mut Mesh,
         doc: &crate::document::EvaluatedDocument,
         vp: &Viewport,
-        traces: &[TraceSample],
         preferences: &RenderPreferences,
     ) {
         let dark = [0.14, 0.18, 0.24, 1.];
-        let blue = [0.09, 0.42, 0.84, 1.];
         let selected = [
             f32::from(preferences.selection_color[0]) / 255.,
             f32::from(preferences.selection_color[1]) / 255.,
@@ -621,6 +757,15 @@ impl GeometryRenderer {
         for (a, b, is_selected) in defined_axis_annotations(doc, vp).0 {
             mesh.line(a, b, 1., if is_selected { selected } else { dark });
         }
+    }
+
+    fn build_trace_mesh(
+        mesh: &mut Mesh,
+        screen: &mut Vec<Pos2>,
+        vp: &Viewport,
+        traces: &[TraceSample],
+        preferences: &RenderPreferences,
+    ) {
         let trace_now = std::time::Instant::now();
         for (sample, alpha) in traces.iter().filter_map(|sample| {
             let alpha = preferences.trace_fade_seconds.map_or(1., |seconds| {
@@ -655,13 +800,10 @@ impl GeometryRenderer {
                     );
                 }
                 TraceMark::Arc(points, color) => {
-                    let screen = points
-                        .iter()
-                        .copied()
-                        .map(|point| vp.screen(point))
-                        .collect::<Vec<_>>();
+                    screen.clear();
+                    screen.extend(points.iter().map(|point| vp.screen(*point)));
                     mesh.styled_path(
-                        &screen,
+                        screen,
                         false,
                         SegmentLineStyle {
                             width: LineWidth::Hairline,
@@ -671,15 +813,29 @@ impl GeometryRenderer {
                     );
                 }
                 TraceMark::Polygon(points, color) => {
-                    let screen = points
-                        .iter()
-                        .copied()
-                        .map(|point| vp.screen(point))
-                        .collect::<Vec<_>>();
-                    mesh.polygon(&screen, rgba(*color, 0.025 * alpha));
+                    screen.clear();
+                    screen.extend(points.iter().map(|point| vp.screen(*point)));
+                    mesh.polygon(screen, rgba(*color, 0.025 * alpha));
                 }
             }
         }
+    }
+
+    fn build_scene_mesh(
+        mesh: &mut Mesh,
+        screen: &mut Vec<Pos2>,
+        doc: &crate::document::EvaluatedDocument,
+        vp: &Viewport,
+        preferences: &RenderPreferences,
+    ) {
+        let dark = [0.14, 0.18, 0.24, 1.];
+        let blue = [0.09, 0.42, 0.84, 1.];
+        let selected = [
+            f32::from(preferences.selection_color[0]) / 255.,
+            f32::from(preferences.selection_color[1]) / 255.,
+            f32::from(preferences.selection_color[2]) / 255.,
+            1.,
+        ];
         // Draw paths first and points last.
         let mut polygon_fills = ordered_region_fills(doc).into_iter();
         for o in doc.objects().iter().filter(|o| doc.is_displayed(o.id)) {
@@ -711,9 +867,10 @@ impl GeometryRenderer {
                     _ => 32767,
                 };
                 for (points, color) in polygons {
-                    let screen = points.into_iter().map(|p| vp.screen(p)).collect::<Vec<_>>();
+                    screen.clear();
+                    screen.extend(points.into_iter().map(|p| vp.screen(p)));
                     mesh.polygon(
-                        &screen,
+                        screen,
                         if is_selected {
                             [
                                 selected[0],
@@ -739,9 +896,10 @@ impl GeometryRenderer {
                     ),
                 };
                 for (points, paths) in polygons {
-                    let screen = points.into_iter().map(|p| vp.screen(p)).collect::<Vec<_>>();
+                    screen.clear();
+                    screen.extend(points.into_iter().map(|p| vp.screen(p)));
                     mesh.polygon(
-                        &screen,
+                        screen,
                         if is_selected {
                             [
                                 selected[0],
@@ -820,8 +978,9 @@ impl GeometryRenderer {
             }
             if let Some(arcs) = doc.arc_iteration_images(o.id, 96) {
                 for points in arcs {
-                    let points = points.into_iter().map(|p| vp.screen(p)).collect::<Vec<_>>();
-                    mesh.styled_path(&points, false, stroke, col);
+                    screen.clear();
+                    screen.extend(points.into_iter().map(|p| vp.screen(p)));
+                    mesh.styled_path(screen, false, stroke, col);
                 }
             }
             if let Some(rays) = doc.ray_iteration_images(o.id) {
@@ -854,12 +1013,9 @@ impl GeometryRenderer {
                             _ => unreachable!(),
                         }
                     };
-                    let screen = surface
-                        .points
-                        .into_iter()
-                        .map(|point| vp.screen(point))
-                        .collect::<Vec<_>>();
-                    mesh.polygon(&screen, fill);
+                    screen.clear();
+                    screen.extend(surface.points.into_iter().map(|point| vp.screen(point)));
+                    mesh.polygon(screen, fill);
                 }
             } else if let Some(points) = doc.plot_sample_points(o.id, 384) {
                 let radius = line_width(stroke.width).max(1.5);
@@ -921,11 +1077,9 @@ impl GeometryRenderer {
                 }
                 ref kind if kind.is_arc() => {
                     if let Some(points) = doc.arc_points(o.id, 128) {
-                        let screen = points
-                            .into_iter()
-                            .map(|point| vp.screen(point))
-                            .collect::<Vec<_>>();
-                        mesh.styled_path(&screen, false, stroke, col);
+                        screen.clear();
+                        screen.extend(points.into_iter().map(|point| vp.screen(point)));
+                        mesh.styled_path(screen, false, stroke, col);
                     }
                 }
                 Kind::AngleMarker(..)
@@ -933,13 +1087,10 @@ impl GeometryRenderer {
                 | Kind::PolarAngleValue(..)
                 | Kind::VertexAngleValue(..) => {
                     if let Some(marker) = doc.angle_marker_geometry(o.id) {
-                        let screen = marker
-                            .sector
-                            .into_iter()
-                            .map(|point| vp.screen(point))
-                            .collect::<Vec<_>>();
+                        screen.clear();
+                        screen.extend(marker.sector.into_iter().map(|point| vp.screen(point)));
                         mesh.polygon(
-                            &screen,
+                            screen,
                             [
                                 col[0],
                                 col[1],
@@ -948,11 +1099,9 @@ impl GeometryRenderer {
                             ],
                         );
                         for path in marker.strokes {
-                            let screen = path
-                                .into_iter()
-                                .map(|point| vp.screen(point))
-                                .collect::<Vec<_>>();
-                            mesh.styled_path(&screen, false, stroke, col);
+                            screen.clear();
+                            screen.extend(path.into_iter().map(|point| vp.screen(point)));
+                            mesh.styled_path(screen, false, stroke, col);
                         }
                         for arrow in marker.arrows {
                             mesh.tri(
@@ -979,17 +1128,15 @@ impl GeometryRenderer {
                 ref kind if kind.is_filled_region() => {
                     let polygon_object = polygon_fills.next().unwrap();
                     if let Some(points) = doc.filled_region_points(polygon_object.id) {
-                        let screen = points
-                            .into_iter()
-                            .map(|point| vp.screen(point))
-                            .collect::<Vec<_>>();
+                        screen.clear();
+                        screen.extend(points.into_iter().map(|point| vp.screen(point)));
                         let fill = match doc.effective_visual_style(polygon_object.id) {
                             Some(VisualStyle::Polygon { color, opacity }) => {
                                 rgba(color, f32::from(opacity) / 65535.)
                             }
                             _ => [0.96, 0.58, 0.22, 0.5],
                         };
-                        mesh.polygon(&screen, fill);
+                        mesh.polygon(screen, fill);
                     }
                 }
                 _ => {}
@@ -1035,5 +1182,47 @@ impl GeometryRenderer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_cache_key_tracks_static_traces_and_bypasses_when_fading() {
+        let vp = Viewport {
+            rect: egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(800., 600.)),
+            scale: 1.0,
+            center: Point { x: 400., y: 300. },
+        };
+        let vp_key = ViewportCacheKey::from_frame(&vp, [800, 600], 1.0);
+        let first = TraceSample::new(TraceMark::Point(
+            Point { x: 10., y: 20. },
+            RgbColor {
+                red: 255,
+                green: 0,
+                blue: 0,
+            },
+        ));
+        let traces = vec![first];
+        let k1 = TraceCacheKey::from_traces(vp_key, &traces, None);
+        let k2 = TraceCacheKey::from_traces(vp_key, &traces, None);
+        assert!(k1.is_some());
+        assert_eq!(k1, k2);
+        // Fading traces must bypass static trace cache so alpha updates smoothly.
+        assert!(TraceCacheKey::from_traces(vp_key, &traces, Some(2.0)).is_none());
+
+        let mut more = traces;
+        more.push(TraceSample::new(TraceMark::Point(
+            Point { x: 30., y: 40. },
+            RgbColor {
+                red: 0,
+                green: 0,
+                blue: 255,
+            },
+        )));
+        let k3 = TraceCacheKey::from_traces(vp_key, &more, None);
+        assert_ne!(k1, k3);
     }
 }
