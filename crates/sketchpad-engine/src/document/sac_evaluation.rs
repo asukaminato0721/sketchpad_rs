@@ -535,11 +535,20 @@ impl InputSet {
         self.sparse.clear();
     }
 }
+struct PendingShortcut {
+    query: Query,
+    key: super::shortcut_memo::ShortcutKey,
+    cone: std::collections::BTreeSet<usize>,
+    table: super::shortcut_memo::ShortcutTable,
+    value: Option<Geometry>,
+}
+
 thread_local! {
     static READS: RefCell<Vec<Reads>> = const { RefCell::new(Vec::new()) };
     // Reuse recording allocations across the many short-lived sample scopes.
     static INPUT_SETS: RefCell<Vec<InputSet>> = const { RefCell::new(Vec::new()) };
     static STRUCTURAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PENDING_SHORTCUTS: RefCell<Vec<PendingShortcut>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Transform reference validation reads only IDs, pages, unsupported/deleted
@@ -646,9 +655,35 @@ impl Document {
     }
     pub(super) fn sac_execute_query(&self, key: &Query) -> Value {
         let scope = self.sac_evaluation().unwrap();
+        let shortcut_miss = if let Query::Geometry(id, kind, resolution) = *key
+            && let Some(table) = self.shortcut_table_if_unscoped()
+            && let Some((shortcut_key, cone)) =
+                super::shortcut_memo::geometry_shortcut_key(self, id, kind, resolution)
+        {
+            if let Some(entry) = table.get(shortcut_key) {
+                scope.graph.read_unique_inputs(self, &entry.inputs);
+                return Value::Geometry(entry.value);
+            }
+            Some((shortcut_key, cone, table))
+        } else {
+            None
+        };
         let recording = Recording::new(scope.id);
         let value = self.sac_evaluate_body(*key);
         recording.record_inputs(&scope.graph, self);
+        if let Some((shortcut_key, cone, table)) = shortcut_miss
+            && let Value::Geometry(ref geometry) = value
+        {
+            PENDING_SHORTCUTS.with_borrow_mut(|pending| {
+                pending.push(PendingShortcut {
+                    query: *key,
+                    key: shortcut_key,
+                    cone,
+                    table,
+                    value: geometry.clone(),
+                });
+            });
+        }
         value
     }
 }
@@ -732,7 +767,40 @@ impl Document {
         {
             return Some(scope.transient_query(self, key));
         }
-        let result = scope.graph.query(self, key).unwrap_or_else(|_| {
+        struct TruncatePending(usize);
+        impl Drop for TruncatePending {
+            fn drop(&mut self) {
+                PENDING_SHORTCUTS.with_borrow_mut(|pending| pending.truncate(self.0));
+            }
+        }
+        let pending_base = PENDING_SHORTCUTS.with_borrow(Vec::len);
+        let _pending_guard = TruncatePending(pending_base);
+        let query_result = scope.graph.query(self, key);
+        if query_result.is_ok() {
+            let drained: Vec<PendingShortcut> = PENDING_SHORTCUTS.with_borrow_mut(|pending| {
+                if pending.len() > pending_base {
+                    pending.drain(pending_base..).collect()
+                } else {
+                    Vec::new()
+                }
+            });
+            for pending in drained {
+                let mut inputs = Vec::new();
+                let complete = scope
+                    .graph
+                    .visit_input_footprint(&pending.query, |input| inputs.push(*input));
+                if complete && super::shortcut_memo::is_footprint_covered(&pending.cone, &inputs) {
+                    pending.table.insert(
+                        pending.key,
+                        super::shortcut_memo::ShortcutEntry {
+                            value: pending.value,
+                            inputs: inputs.into(),
+                        },
+                    );
+                }
+            }
+        }
+        let result = query_result.unwrap_or_else(|_| {
             // A cycle has no published child edge. Keep its undefined fallback
             // sensitive to both structural edits and temporary seed changes.
             observe(Input::Objects);

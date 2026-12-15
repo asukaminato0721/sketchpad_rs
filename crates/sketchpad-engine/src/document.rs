@@ -30,6 +30,7 @@ mod incremental_graph;
 mod point_program;
 mod sac_evaluation;
 mod sampling_plan;
+mod shortcut_memo;
 pub use evaluation_context::EvaluatedDocument;
 mod functions;
 mod geometry;

@@ -79,6 +79,7 @@ impl EvaluatedDocument {
 #[derive(Clone, Debug)]
 pub(super) struct EvaluationContext {
     sac: super::sac_evaluation::Evaluation,
+    shortcuts: Option<super::shortcut_memo::ShortcutTable>,
     sampling_baseline: std::sync::OnceLock<Shared<Document>>,
     validated: ValidatedDependencies,
     arc_dependencies: ValidatedDependencies,
@@ -113,6 +114,7 @@ impl EvaluationContext {
     fn new(original: Shared<Document>) -> Self {
         Self {
             sac: Default::default(),
+            shortcuts: None,
             sampling_baseline: std::sync::OnceLock::new(),
             validated: ValidatedDependencies::default(),
             arc_dependencies: ValidatedDependencies::default(),
@@ -129,6 +131,19 @@ impl EvaluationContext {
             frozen: BTreeSet::new(),
             original,
         }
+    }
+
+    pub(super) fn has_scoped_overrides(&self) -> bool {
+        !self.seed_points.is_empty()
+            || !self.seed_numbers.is_empty()
+            || !self.frozen.is_empty()
+            || !self.points.is_empty()
+            || !self.numbers.is_empty()
+            || !self.straights.is_empty()
+            || !self.circles.is_empty()
+            || !self.polygons.is_empty()
+            || !self.arcs.is_empty()
+            || !self.frames.is_empty()
     }
 }
 
@@ -156,6 +171,13 @@ impl Document {
     }
     pub(super) fn sac_evaluation(&self) -> Option<&super::sac_evaluation::Evaluation> {
         self.evaluation_context.as_ref().map(|context| &context.sac)
+    }
+
+    pub(super) fn shortcut_table_if_unscoped(&self) -> Option<super::shortcut_memo::ShortcutTable> {
+        let context = self.evaluation_context.as_ref()?;
+        (!context.has_scoped_overrides())
+            .then(|| context.shortcuts.clone())
+            .flatten()
     }
 
     pub(super) fn sac_frozen_stamp(&self, id: usize) -> super::sac_evaluation::Stamp {
@@ -317,6 +339,22 @@ impl Document {
             let _ = snapshot.ensure_evaluation_context(self);
         }
         EvaluatedDocument(snapshot)
+    }
+
+    pub(super) fn evaluated_with_shortcuts(
+        &self,
+        shortcuts: super::shortcut_memo::ShortcutTable,
+    ) -> EvaluatedDocument {
+        let mut evaluated = self.evaluated();
+        if let Some(context) = evaluated
+            .0
+            .evaluation_context
+            .as_mut()
+            .map(Shared::make_mut)
+        {
+            context.shortcuts = Some(shortcuts);
+        }
+        evaluated
     }
 
     // Read-only evaluation needs construction and presentation state, but never

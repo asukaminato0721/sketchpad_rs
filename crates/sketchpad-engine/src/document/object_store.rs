@@ -223,7 +223,7 @@ impl Deref for ObjectStore {
 }
 
 impl ObjectStore {
-    fn get_untracked(&self, slot: usize) -> Option<&Object> {
+    pub(super) fn get_untracked(&self, slot: usize) -> Option<&Object> {
         self.substitutions
             .as_ref()
             .and_then(|objects| objects.get(&slot))
@@ -231,7 +231,7 @@ impl ObjectStore {
             .or_else(|| self.objects.get(slot))
     }
 
-    fn untracked_iter(&self) -> ObjectIter<'_> {
+    pub(super) fn untracked_iter(&self) -> ObjectIter<'_> {
         ObjectIter {
             store: self,
             slots: 0..self.objects.len(),
@@ -324,6 +324,9 @@ impl ObjectStore {
         observe(Input::CoordinateSystems);
         let slots = self.tracking.lock().unwrap().coordinate_systems.clone();
         (0..slots.len()).map(move |index| &self[slots[index]])
+    }
+    pub(super) fn coordinate_system_slots_untracked(&self) -> Arc<Vec<usize>> {
+        self.tracking.lock().unwrap().coordinate_systems.clone()
     }
     pub(super) fn untracked_len(&self) -> usize {
         self.objects.len()

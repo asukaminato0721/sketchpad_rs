@@ -9,6 +9,7 @@ pub struct EvaluationCache {
     previous: Option<Arc<EvaluatedDocument>>,
     program: Option<Arc<DependencyProgram>>,
     updates: LruCache<Vec<usize>, Arc<UpdatePlan>>,
+    shortcuts: super::shortcut_memo::ShortcutTable,
 }
 
 impl Default for EvaluationCache {
@@ -17,6 +18,7 @@ impl Default for EvaluationCache {
             previous: None,
             program: None,
             updates: LruCache::new(NonZeroUsize::new(32).unwrap()),
+            shortcuts: super::shortcut_memo::ShortcutTable::default(),
         }
     }
 }
@@ -47,7 +49,7 @@ impl EvaluationCache {
         let Some(changed) = changed else {
             self.program = program;
             self.updates.clear();
-            let result = Arc::new(doc.evaluated());
+            let result = Arc::new(doc.evaluated_with_shortcuts(self.shortcuts.clone()));
             self.previous = Some(result.clone());
             return result;
         };
@@ -83,6 +85,11 @@ impl EvaluationCache {
         let result = Arc::new(EvaluatedDocument(snapshot));
         self.previous = Some(result.clone());
         result
+    }
+
+    #[cfg(test)]
+    pub(super) fn shortcut_stats(&self) -> super::shortcut_memo::ShortcutStats {
+        self.shortcuts.stats()
     }
 }
 
