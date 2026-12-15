@@ -9,6 +9,136 @@ use std::sync::Arc as Shared;
 type Straight = (Point, Point, LineMode);
 type Arc = (Point, f64, f64, f64, bool);
 
+/// Dense O(1) slot table indexed by 1-based object IDs, with a safe `BTreeMap`
+/// overflow for pathological or synthetic IDs outside the dense range.
+///
+/// Invariant: `len` always equals the exact number of occupied entries across
+/// `dense` and `sparse`, so `is_empty()` is O(1) and empty tables allocate 0 bytes.
+#[derive(Clone, Debug)]
+struct SlotVec<T> {
+    dense: Vec<Option<T>>,
+    sparse: BTreeMap<usize, T>,
+    len: usize,
+}
+
+impl<T> Default for SlotVec<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> SlotVec<T> {
+    const DENSE_LIMIT: usize = 16_384;
+
+    const fn new() -> Self {
+        Self {
+            dense: Vec::new(),
+            sparse: BTreeMap::new(),
+            len: 0,
+        }
+    }
+
+    fn dense_index(id: usize) -> Option<usize> {
+        id.checked_sub(1).filter(|&slot| slot < Self::DENSE_LIMIT)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn get(&self, id: usize) -> Option<&T> {
+        if let Some(slot) = Self::dense_index(id) {
+            self.dense.get(slot).and_then(Option::as_ref)
+        } else {
+            self.sparse.get(&id)
+        }
+    }
+
+    fn insert(&mut self, id: usize, value: T) {
+        if let Some(slot) = Self::dense_index(id) {
+            if slot >= self.dense.len() {
+                self.dense.resize_with(slot + 1, || None);
+            }
+            if self.dense[slot].replace(value).is_none() {
+                self.len += 1;
+            }
+        } else if self.sparse.insert(id, value).is_none() {
+            self.len += 1;
+        }
+    }
+
+    fn remove(&mut self, id: usize) {
+        if let Some(slot) = Self::dense_index(id) {
+            if let Some(entry) = self.dense.get_mut(slot)
+                && entry.take().is_some()
+            {
+                self.len -= 1;
+            }
+        } else if self.sparse.remove(&id).is_some() {
+            self.len -= 1;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.dense.clear();
+        self.sparse.clear();
+        self.len = 0;
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
+        for (slot, entry) in self.dense.iter_mut().enumerate() {
+            if entry.is_some() && !keep(slot + 1) {
+                *entry = None;
+                self.len -= 1;
+            }
+        }
+        let sparse_before = self.sparse.len();
+        self.sparse.retain(|&id, _| keep(id));
+        self.len -= sparse_before - self.sparse.len();
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.dense
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| entry.as_ref().map(|v| (slot + 1, v)))
+            .chain(self.sparse.iter().map(|(&id, v)| (id, v)))
+    }
+}
+
+impl<T> Extend<(usize, T)> for SlotVec<T> {
+    fn extend<I: IntoIterator<Item = (usize, T)>>(&mut self, iter: I) {
+        for (id, value) in iter {
+            self.insert(id, value);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct SlotSet(SlotVec<()>);
+
+impl SlotSet {
+    const fn new() -> Self {
+        Self(SlotVec::new())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains(&self, id: usize) -> bool {
+        self.0.get(id).is_some()
+    }
+
+    fn insert(&mut self, id: usize) {
+        self.0.insert(id, ());
+    }
+
+    fn remove(&mut self, id: usize) {
+        self.0.remove(id);
+    }
+}
+
 /// An immutable evaluated view. Create a new view after editing its source.
 /// Calculation caches and history are never written back to the source document.
 #[derive(Clone, Debug)]
@@ -84,16 +214,16 @@ pub(super) struct EvaluationContext {
     validated: ValidatedDependencies,
     arc_dependencies: ValidatedDependencies,
     fonts: FontCache,
-    points: BTreeMap<usize, Option<Point>>,
-    numbers: BTreeMap<usize, Option<f64>>,
-    straights: BTreeMap<usize, Option<Straight>>,
-    circles: BTreeMap<usize, Option<(Point, f64)>>,
-    polygons: BTreeMap<usize, Option<Vec<Point>>>,
-    arcs: BTreeMap<usize, Option<Arc>>,
-    frames: BTreeMap<usize, Option<CoordinateFrame>>,
-    seed_points: BTreeMap<usize, Point>,
-    seed_numbers: BTreeMap<usize, f64>,
-    frozen: BTreeSet<usize>,
+    points: SlotVec<Option<Point>>,
+    numbers: SlotVec<Option<f64>>,
+    straights: SlotVec<Option<Straight>>,
+    circles: SlotVec<Option<(Point, f64)>>,
+    polygons: SlotVec<Option<Vec<Point>>>,
+    arcs: SlotVec<Option<Arc>>,
+    frames: SlotVec<Option<CoordinateFrame>>,
+    seed_points: SlotVec<Point>,
+    seed_numbers: SlotVec<f64>,
+    frozen: SlotSet,
     pub(super) original: Shared<Document>,
 }
 
@@ -119,16 +249,16 @@ impl EvaluationContext {
             validated: ValidatedDependencies::default(),
             arc_dependencies: ValidatedDependencies::default(),
             fonts: FontCache::default(),
-            points: BTreeMap::new(),
-            numbers: BTreeMap::new(),
-            straights: BTreeMap::new(),
-            circles: BTreeMap::new(),
-            polygons: BTreeMap::new(),
-            arcs: BTreeMap::new(),
-            frames: BTreeMap::new(),
-            seed_points: BTreeMap::new(),
-            seed_numbers: BTreeMap::new(),
-            frozen: BTreeSet::new(),
+            points: SlotVec::new(),
+            numbers: SlotVec::new(),
+            straights: SlotVec::new(),
+            circles: SlotVec::new(),
+            polygons: SlotVec::new(),
+            arcs: SlotVec::new(),
+            frames: SlotVec::new(),
+            seed_points: SlotVec::new(),
+            seed_numbers: SlotVec::new(),
+            frozen: SlotSet::new(),
             original,
         }
     }
@@ -182,7 +312,7 @@ impl Document {
 
     pub(super) fn sac_frozen_stamp(&self, id: usize) -> super::sac_evaluation::Stamp {
         let context = self.evaluation_context.as_ref().unwrap();
-        super::sac_evaluation::Stamp::Frozen(context.frozen.contains(&id).then(|| {
+        super::sac_evaluation::Stamp::Frozen(context.frozen.contains(id).then(|| {
             (
                 context.original.objects.sac_identity(None),
                 context
@@ -202,23 +332,23 @@ impl Document {
         match input {
             Input::Point(id) => context
                 .seed_points
-                .get(&id)
+                .get(id)
                 .copied()
                 .map(Some)
-                .or_else(|| context.points.get(&id).copied())
+                .or_else(|| context.points.get(id).copied())
                 .map(Value::Point),
             Input::Number(id) => context
                 .seed_numbers
-                .get(&id)
+                .get(id)
                 .copied()
                 .map(Some)
-                .or_else(|| context.numbers.get(&id).copied())
+                .or_else(|| context.numbers.get(id).copied())
                 .map(Value::Number),
-            Input::Straight(id) => context.straights.get(&id).copied().map(Value::Straight),
-            Input::Circle(id) => context.circles.get(&id).copied().map(Value::Circle),
-            Input::Polygon(id) => context.polygons.get(&id).cloned().map(Value::Polygon),
-            Input::Arc(id) => context.arcs.get(&id).copied().map(Value::Arc),
-            Input::Frame(id) => context.frames.get(&id).copied().map(Value::Frame),
+            Input::Straight(id) => context.straights.get(id).copied().map(Value::Straight),
+            Input::Circle(id) => context.circles.get(id).copied().map(Value::Circle),
+            Input::Polygon(id) => context.polygons.get(id).cloned().map(Value::Polygon),
+            Input::Arc(id) => context.arcs.get(id).copied().map(Value::Arc),
+            Input::Frame(id) => context.frames.get(id).copied().map(Value::Frame),
             _ => None,
         }
     }
@@ -417,20 +547,10 @@ impl Document {
         let Some(context) = self.evaluation_context_mut() else {
             return;
         };
-        for id in ids {
+        for &id in ids {
             context.seed_points.remove(id);
         }
-        if context.seed_points.is_empty()
-            && context.seed_numbers.is_empty()
-            && context.frozen.is_empty()
-            && context.points.is_empty()
-            && context.numbers.is_empty()
-            && context.straights.is_empty()
-            && context.circles.is_empty()
-            && context.polygons.is_empty()
-            && context.arcs.is_empty()
-            && context.frames.is_empty()
-        {
+        if !context.has_scoped_overrides() {
             self.evaluation_context = None;
         }
     }
@@ -548,10 +668,10 @@ impl Document {
         if let Some(parent) = &original.evaluation_context {
             target
                 .seed_points
-                .extend(parent.seed_points.iter().map(|(&id, &value)| (id, value)));
+                .extend(parent.seed_points.iter().map(|(id, &value)| (id, value)));
             target
                 .seed_numbers
-                .extend(parent.seed_numbers.iter().map(|(&id, &value)| (id, value)));
+                .extend(parent.seed_numbers.iter().map(|(id, &value)| (id, value)));
         }
         Some(())
     }
@@ -589,23 +709,23 @@ impl Document {
     ) {
         if let Some(context) = self.evaluation_context_mut() {
             for id in ids {
-                context.points.remove(&id);
-                context.numbers.remove(&id);
-                context.straights.remove(&id);
-                context.circles.remove(&id);
-                context.polygons.remove(&id);
-                context.arcs.remove(&id);
-                context.frames.remove(&id);
-                context.frozen.remove(&id);
+                context.points.remove(id);
+                context.numbers.remove(id);
+                context.straights.remove(id);
+                context.circles.remove(id);
+                context.polygons.remove(id);
+                context.arcs.remove(id);
+                context.frames.remove(id);
+                context.frozen.remove(id);
             }
-            context.seed_points.remove(&driver);
-            context.seed_numbers.remove(&driver);
+            context.seed_points.remove(driver);
+            context.seed_numbers.remove(driver);
         }
     }
 
     pub(super) fn clear_evaluation_seed_ids(&mut self, ids: &[usize]) {
         if let Some(context) = self.evaluation_context_mut() {
-            for id in ids {
+            for &id in ids {
                 context.seed_points.remove(id);
                 context.seed_numbers.remove(id);
             }
@@ -626,13 +746,13 @@ impl Document {
             return;
         };
         let frozen = &context.frozen;
-        context.points.retain(|id, _| frozen.contains(id));
-        context.numbers.retain(|id, _| frozen.contains(id));
-        context.straights.retain(|id, _| frozen.contains(id));
-        context.circles.retain(|id, _| frozen.contains(id));
-        context.polygons.retain(|id, _| frozen.contains(id));
-        context.arcs.retain(|id, _| frozen.contains(id));
-        context.frames.retain(|id, _| frozen.contains(id));
+        context.points.retain(|id| frozen.contains(id));
+        context.numbers.retain(|id| frozen.contains(id));
+        context.straights.retain(|id| frozen.contains(id));
+        context.circles.retain(|id| frozen.contains(id));
+        context.polygons.retain(|id| frozen.contains(id));
+        context.arcs.retain(|id| frozen.contains(id));
+        context.frames.retain(|id| frozen.contains(id));
     }
 
     /// Install derived batch results after seeding one iteration state. These
@@ -655,7 +775,7 @@ impl Document {
             return None;
         }
         let context = self.evaluation_context_mut()?;
-        context.seed_numbers.remove(&id);
+        context.seed_numbers.remove(id);
         context.seed_points.insert(id, point);
         Some(())
     }
@@ -676,7 +796,7 @@ impl Document {
             return None;
         }
         let context = self.evaluation_context_mut()?;
-        context.seed_points.remove(&id);
+        context.seed_points.remove(id);
         context.seed_numbers.insert(id, value);
         Some(())
     }
@@ -684,42 +804,38 @@ impl Document {
     pub(super) fn evaluation_point(&self, id: usize) -> Option<Option<Point>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Point(id));
         let context = self.evaluation_context.as_ref()?;
-        if let Some(point) = context.seed_points.get(&id) {
+        if let Some(point) = context.seed_points.get(id) {
             return Some(Some(*point));
         }
-        context.points.get(&id).copied()
+        context.points.get(id).copied()
     }
     pub(super) fn evaluation_numeric(&self, id: usize) -> Option<Option<f64>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Number(id));
         let context = self.evaluation_context.as_ref()?;
-        if let Some(value) = context.seed_numbers.get(&id) {
+        if let Some(value) = context.seed_numbers.get(id) {
             return Some(Some(*value));
         }
-        context.numbers.get(&id).copied()
+        context.numbers.get(id).copied()
     }
     pub(super) fn evaluation_straight(&self, id: usize) -> Option<Option<Straight>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Straight(id));
-        self.evaluation_context
-            .as_ref()?
-            .straights
-            .get(&id)
-            .copied()
+        self.evaluation_context.as_ref()?.straights.get(id).copied()
     }
     pub(super) fn evaluation_circle(&self, id: usize) -> Option<Option<(Point, f64)>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Circle(id));
-        self.evaluation_context.as_ref()?.circles.get(&id).copied()
+        self.evaluation_context.as_ref()?.circles.get(id).copied()
     }
     pub(super) fn evaluation_polygon(&self, id: usize) -> Option<Option<Vec<Point>>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Polygon(id));
-        self.evaluation_context.as_ref()?.polygons.get(&id).cloned()
+        self.evaluation_context.as_ref()?.polygons.get(id).cloned()
     }
     pub(super) fn evaluation_arc(&self, id: usize) -> Option<Option<Arc>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Arc(id));
-        self.evaluation_context.as_ref()?.arcs.get(&id).copied()
+        self.evaluation_context.as_ref()?.arcs.get(id).copied()
     }
     pub(super) fn evaluation_frame(&self, id: usize) -> Option<Option<CoordinateFrame>> {
         super::sac_evaluation::observe(super::sac_evaluation::Input::Frame(id));
-        self.evaluation_context.as_ref()?.frames.get(&id).copied()
+        self.evaluation_context.as_ref()?.frames.get(id).copied()
     }
     /// Functions and degenerate arc policies need the original construction,
     /// rather than a single sampled number or circular geometry.
@@ -728,7 +844,7 @@ impl Document {
         let context = self.evaluation_context.as_ref()?;
         context
             .frozen
-            .contains(&id)
+            .contains(id)
             .then_some(context.original.as_ref())
     }
 }
@@ -969,5 +1085,39 @@ mod tests {
             doc.evaluated().position(middle),
             Some(Point { x: 15., y: 25. })
         );
+    }
+
+    #[test]
+    fn slot_vec_maintains_dense_and_sparse_invariants() {
+        let mut slots: SlotVec<Option<i32>> = SlotVec::new();
+        assert!(slots.is_empty());
+        // Dense IDs, synthetic 0, and sparse ID above DENSE_LIMIT
+        slots.insert(1, Some(10));
+        slots.insert(5, None);
+        slots.insert(0, Some(0));
+        slots.insert(SlotVec::<()>::DENSE_LIMIT + 7, Some(99));
+        assert!(!slots.is_empty());
+        assert_eq!(slots.get(1), Some(&Some(10)));
+        assert_eq!(slots.get(5), Some(&None));
+        assert_eq!(slots.get(2), None);
+        assert_eq!(slots.get(0), Some(&Some(0)));
+        assert_eq!(slots.get(SlotVec::<()>::DENSE_LIMIT + 7), Some(&Some(99)));
+        // Overwriting does not double-count length.
+        slots.insert(1, Some(11));
+        assert_eq!(slots.get(1), Some(&Some(11)));
+        // Retain keeps only id == 5 and sparse id.
+        slots.retain(|id| id == 5 || id > SlotVec::<()>::DENSE_LIMIT);
+        assert_eq!(slots.get(1), None);
+        assert_eq!(slots.get(0), None);
+        assert_eq!(slots.get(5), Some(&None));
+        assert_eq!(slots.get(SlotVec::<()>::DENSE_LIMIT + 7), Some(&Some(99)));
+        // Removing all remaining entries restores empty invariant.
+        slots.remove(5);
+        slots.remove(SlotVec::<()>::DENSE_LIMIT + 7);
+        assert!(slots.is_empty());
+        // Removing missing IDs is a safe no-op.
+        slots.remove(999);
+        slots.remove(SlotVec::<()>::DENSE_LIMIT + 999);
+        assert!(slots.is_empty());
     }
 }
