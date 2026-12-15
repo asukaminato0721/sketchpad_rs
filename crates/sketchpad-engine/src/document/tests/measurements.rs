@@ -331,18 +331,16 @@ fn radius_matches_original_and_updates_after_resize() {
     reopened.selected.insert(circle);
     assert_eq!(reopened.clear_selected().unwrap(), vec![circle, radius]);
 
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/孙禄京作品/转盘.gsp"
-    );
-    let bytes = std::fs::read(path).unwrap();
-    let labeled_sector = Document::from_bytes(&bytes, None).unwrap();
-    assert!(matches!(
-        labeled_sector.objects[34].kind,
-        Kind::SectorBoundary(_)
-    ));
-    assert!(labeled_sector.sector_arc_geometry(35).is_some());
-    assert_eq!(labeled_sector.encode().unwrap(), bytes);
+    if let Some(bytes) = optional_external_corpus("tests/Samples/个人专栏/孙禄京作品/转盘.gsp")
+    {
+        let labeled_sector = Document::from_bytes(&bytes, None).unwrap();
+        assert!(matches!(
+            labeled_sector.objects[34].kind,
+            Kind::SectorBoundary(_)
+        ));
+        assert!(labeled_sector.sector_arc_geometry(35).is_some());
+        assert_eq!(labeled_sector.encode().unwrap(), bytes);
+    }
 }
 #[test]
 fn angle_matches_original_and_updates_after_drag() {
@@ -506,23 +504,16 @@ fn circle_area_matches_original_and_updates_after_resize() {
         (reopened.perimeter_cm(translated_perimeter).unwrap() - expected_perimeter).abs() < 1e-10
     );
 
-    for (path, id) in [
+    for (relative, id) in [
+        ("tests/Samples/个人专栏/侯仰顺作品/滑块(蚂蚁).gsp", 54),
         (
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../gsp-rs/tests/Samples/个人专栏/侯仰顺作品/滑块(蚂蚁).gsp"
-            ),
-            54,
-        ),
-        (
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../gsp-rs/tests/Samples/个人专栏/向忠作品/正弦波·音乐【电子琴】.gsp"
-            ),
+            "tests/Samples/个人专栏/向忠作品/正弦波·音乐【电子琴】.gsp",
             73,
         ),
     ] {
-        let bytes = std::fs::read(path).unwrap();
+        let Some(bytes) = optional_external_corpus(relative) else {
+            continue;
+        };
         let imported = Document::from_bytes(&bytes, None).unwrap();
         assert!(matches!(
             imported.objects[id - 1].kind,
@@ -532,15 +523,13 @@ fn circle_area_matches_original_and_updates_after_resize() {
         assert_eq!(imported.encode().unwrap(), bytes);
     }
 
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/孙禄京作品/转盘.gsp"
-    );
-    let bytes = std::fs::read(path).unwrap();
-    let imported = Document::from_bytes(&bytes, None).unwrap();
-    assert_eq!(imported.objects[36].kind, Kind::PolygonArea(36));
-    assert!(imported.polygon_area_cm2(37).unwrap() > 0.);
-    assert_eq!(imported.encode().unwrap(), bytes);
+    if let Some(bytes) = optional_external_corpus("tests/Samples/个人专栏/孙禄京作品/转盘.gsp")
+    {
+        let imported = Document::from_bytes(&bytes, None).unwrap();
+        assert_eq!(imported.objects[36].kind, Kind::PolygonArea(36));
+        assert!(imported.polygon_area_cm2(37).unwrap() > 0.);
+        assert_eq!(imported.encode().unwrap(), bytes);
+    }
 }
 #[test]
 fn transformed_circle_measurements_follow_their_sources() {

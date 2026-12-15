@@ -77,11 +77,11 @@ fn omitted_function_plot_still_follows_its_carried_frame() {
 
 #[test]
 fn original_function_plot_intersection_iterates_and_public_edit_moves_each_generation() {
-    let original = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/高峻清作品/等边三角形迭代(gjq).gsp"
-    ))
-    .unwrap();
+    let Some(original) =
+        optional_external_corpus("tests/Samples/个人专栏/高峻清作品/等边三角形迭代(gjq).gsp")
+    else {
+        return;
+    };
     let mut doc = Document::from_bytes(&original, None).unwrap();
     assert!(!doc.partial_view);
     assert!(matches!(doc.objects[7].kind, Kind::FunctionPlot(..)));

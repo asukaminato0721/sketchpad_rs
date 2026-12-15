@@ -22,6 +22,13 @@ use crate::value_equation_records::{EquationValue, ValueEquationKind};
 use std::fs;
 use std::path::Path;
 
+fn optional_external_corpus(relative: &str) -> Option<Vec<u8>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../gsp-rs")
+        .join(relative);
+    fs::read(path).ok()
+}
+
 fn transform_is(kind: &Kind, flavor: NativeTransformFlavor, elements: &[ElementType]) -> bool {
     kind.transform_definition().is_some_and(|definition| {
         definition.wire_flavor() == flavor && elements.contains(&definition.element())

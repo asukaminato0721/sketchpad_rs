@@ -15,5 +15,5 @@ scoped-tls = "1.0.1"
 
 [dev-dependencies]
 egui.workspace = true
-bytemuck = { version = "1.25", features = ["derive"] }
-wgpu = "30.0.1"
+bytemuck.workspace = true
+wgpu.workspace = true

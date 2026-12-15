@@ -55,6 +55,31 @@ impl Diagnostics {
     }
 }
 
+const MAX_RETAINED_LOGS: usize = 20;
+
+fn prune_old_logs(directory: &Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut logs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("sketchpad-") && name.ends_with(".log"))
+        })
+        .collect();
+    if logs.len() <= MAX_RETAINED_LOGS {
+        return;
+    }
+    logs.sort();
+    let remove_count = logs.len().saturating_sub(MAX_RETAINED_LOGS);
+    for old in &logs[..remove_count] {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
 fn open_log(directories: &[PathBuf], name: &str) -> std::io::Result<(PathBuf, File)> {
     let mut last_error = std::io::Error::other("No log directory is available");
     for directory in directories {
@@ -62,7 +87,10 @@ fn open_log(directories: &[PathBuf], name: &str) -> std::io::Result<(PathBuf, Fi
         match std::fs::create_dir_all(directory)
             .and_then(|()| OpenOptions::new().write(true).create_new(true).open(&path))
         {
-            Ok(file) => return Ok((path, file)),
+            Ok(file) => {
+                prune_old_logs(directory);
+                return Ok((path, file));
+            }
             Err(error) => last_error = error,
         }
     }

@@ -158,78 +158,78 @@ fn coordinate_measurements_decode_track_drag_and_reopen() {
         );
     }
 
-    let source = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/向忠作品/圆环的迭代(5环旋转迭代).gsp"
-    ));
-    let mut polar = Document::from_bytes(source, None).unwrap();
-    assert_eq!(polar.encode().unwrap(), source);
-    assert!(matches!(
-        polar.objects[17].kind,
-        Kind::CoordinateMeasurement {
-            kind: CoordinateMeasureKind::GraphCoordinateX,
-            first: 17,
-            frame: 12,
-            ..
-        }
-    ));
-    assert!(matches!(
-        polar.objects[18].kind,
-        Kind::CoordinateMeasurement {
-            kind: CoordinateMeasureKind::GraphCoordinateY,
-            first: 17,
-            frame: 12,
-            ..
-        }
-    ));
-    assert!(matches!(
-        polar.coordinate_measure_value(18),
-        Some(CoordinateMeasureValue::Scalar(value)) if (value - 5.709914307375326).abs() < 1e-12
-    ));
-    assert!(matches!(
-        polar.coordinate_measure_value(19),
-        Some(CoordinateMeasureValue::Scalar(value)) if (value.to_radians() - 0.03604994882444502).abs() < 1e-12
-    ));
-    assert_eq!(
-        polar.coordinate_measure_text(18).as_deref(),
-        Some("r_z = 5.71")
-    );
-    assert_eq!(
-        polar.coordinate_measure_text(19).as_deref(),
-        Some("θ_z = 0.04")
-    );
-    let before = (
-        polar.coordinate_measure_value(18),
-        polar.coordinate_measure_value(19),
-    );
-    assert!(polar.move_point(2, Point { x: 540., y: 380. }));
-    assert_ne!(
-        (
+    if let Some(source) =
+        optional_external_corpus("tests/Samples/个人专栏/向忠作品/圆环的迭代(5环旋转迭代).gsp")
+    {
+        let mut polar = Document::from_bytes(&source, None).unwrap();
+        assert_eq!(polar.encode().unwrap(), source);
+        assert!(matches!(
+            polar.objects[17].kind,
+            Kind::CoordinateMeasurement {
+                kind: CoordinateMeasureKind::GraphCoordinateX,
+                first: 17,
+                frame: 12,
+                ..
+            }
+        ));
+        assert!(matches!(
+            polar.objects[18].kind,
+            Kind::CoordinateMeasurement {
+                kind: CoordinateMeasureKind::GraphCoordinateY,
+                first: 17,
+                frame: 12,
+                ..
+            }
+        ));
+        assert!(matches!(
             polar.coordinate_measure_value(18),
-            polar.coordinate_measure_value(19)
-        ),
-        before
-    );
+            Some(CoordinateMeasureValue::Scalar(value)) if (value - 5.709914307375326).abs() < 1e-12
+        ));
+        assert!(matches!(
+            polar.coordinate_measure_value(19),
+            Some(CoordinateMeasureValue::Scalar(value)) if (value.to_radians() - 0.03604994882444502).abs() < 1e-12
+        ));
+        assert_eq!(
+            polar.coordinate_measure_text(18).as_deref(),
+            Some("r_z = 5.71")
+        );
+        assert_eq!(
+            polar.coordinate_measure_text(19).as_deref(),
+            Some("θ_z = 0.04")
+        );
+        let before = (
+            polar.coordinate_measure_value(18),
+            polar.coordinate_measure_value(19),
+        );
+        assert!(polar.move_point(2, Point { x: 540., y: 380. }));
+        assert_ne!(
+            (
+                polar.coordinate_measure_value(18),
+                polar.coordinate_measure_value(19)
+            ),
+            before
+        );
+    }
 
-    let legacy_bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/钟科作品/前辈们的方向箭头（颗粒）.gsp"
-    ));
-    let legacy = Document::from_bytes(legacy_bytes, None).unwrap();
-    assert_eq!(legacy.encode().unwrap(), legacy_bytes);
-    assert!(matches!(
-        legacy.objects[168].kind,
-        Kind::CoordinateMeasurement {
-            kind: CoordinateMeasureKind::Coordinates,
-            first: 152,
-            frame: 102,
-            ..
-        }
-    ));
-    assert!(matches!(
-        legacy.coordinate_measure_value(169),
-        Some(CoordinateMeasureValue::Pair(point)) if point.x == 0. && point.y == 0.
-    ));
+    if let Some(legacy_bytes) =
+        optional_external_corpus("tests/Samples/个人专栏/钟科作品/前辈们的方向箭头（颗粒）.gsp")
+    {
+        let legacy = Document::from_bytes(&legacy_bytes, None).unwrap();
+        assert_eq!(legacy.encode().unwrap(), legacy_bytes);
+        assert!(matches!(
+            legacy.objects[168].kind,
+            Kind::CoordinateMeasurement {
+                kind: CoordinateMeasureKind::Coordinates,
+                first: 152,
+                frame: 102,
+                ..
+            }
+        ));
+        assert!(matches!(
+            legacy.coordinate_measure_value(169),
+            Some(CoordinateMeasureValue::Pair(point)) if point.x == 0. && point.y == 0.
+        ));
+    }
 }
 
 #[test]

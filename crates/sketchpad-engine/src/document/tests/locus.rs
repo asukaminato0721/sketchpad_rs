@@ -162,15 +162,15 @@ fn native_midpoint_locus_import_generation_and_parent_edit() {
     let reopened = Document::from_bytes(&plotted_native.encode().unwrap(), None).unwrap();
     assert_eq!(reopened.position(plotted), Some(expected));
 
-    let spiral_bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/贺基旭作品/双控旋梯（hjx4882）.gsp"
-    ));
-    let spiral = Document::from_bytes(spiral_bytes, None).unwrap();
-    assert_eq!(
-        spiral.mapped_collection_strokes(17, 96).unwrap().len(),
-        1440
-    );
+    if let Some(spiral_bytes) =
+        optional_external_corpus("tests/Samples/个人专栏/贺基旭作品/双控旋梯（hjx4882）.gsp")
+    {
+        let spiral = Document::from_bytes(&spiral_bytes, None).unwrap();
+        assert_eq!(
+            spiral.mapped_collection_strokes(17, 96).unwrap().len(),
+            1440
+        );
+    }
 
     let base = include_bytes!("../../../../../tests/fixtures/locus_midpoint_base.gsp");
     let mut created = Document::from_bytes(base, None).unwrap();

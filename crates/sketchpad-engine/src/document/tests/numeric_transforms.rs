@@ -411,13 +411,9 @@ fn numeric_angle_shapes_match_native_records_and_follow_edits() {
     // numeric-rotation code. Keep its original bytes, but expose the same live
     // transform semantics for the point, segment, arc, and filled
     // circular-segment families observed in the legacy corpus.
-    for (bytes, expected_elements) in [
+    for (relative, expected_elements) in [
         (
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../gsp-rs/tests/Samples/个人专栏/唐家军作品/课时7笔记.gsp"
-            ))
-            .as_slice(),
+            "tests/Samples/个人专栏/唐家军作品/课时7笔记.gsp",
             [
                 ElementType::Point,
                 ElementType::Segment,
@@ -426,11 +422,7 @@ fn numeric_angle_shapes_match_native_records_and_follow_edits() {
             .as_slice(),
         ),
         (
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../gsp-rs/tests/Samples/个人专栏/唐家军作品/课后反思10.gsp"
-            ))
-            .as_slice(),
+            "tests/Samples/个人专栏/唐家军作品/课后反思10.gsp",
             [
                 ElementType::Point,
                 ElementType::Point,
@@ -444,7 +436,10 @@ fn numeric_angle_shapes_match_native_records_and_follow_edits() {
             .as_slice(),
         ),
     ] {
-        let doc = Document::from_bytes(bytes, None).unwrap();
+        let Some(bytes) = optional_external_corpus(relative) else {
+            continue;
+        };
+        let doc = Document::from_bytes(&bytes, None).unwrap();
         assert_eq!(doc.encode().unwrap(), bytes);
         let mut elements = Vec::new();
         for object in &doc.objects {

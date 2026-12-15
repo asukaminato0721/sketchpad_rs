@@ -2,11 +2,11 @@ use super::*;
 
 #[test]
 fn original_calendar_grouped_unary_function_and_its_calculation_decode_live() {
-    let bytes = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../gsp-rs/tests/Samples/个人专栏/况永胜作品/2024年年历表.gsp"
-    ))
-    .unwrap();
+    let Some(bytes) =
+        optional_external_corpus("tests/Samples/个人专栏/况永胜作品/2024年年历表.gsp")
+    else {
+        return;
+    };
     let document = Document::from_bytes(&bytes, None).unwrap();
     assert!(matches!(
         document.objects[4].kind,
