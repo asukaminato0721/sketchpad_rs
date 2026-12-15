@@ -1,29 +1,144 @@
 use crate::read;
 use sketchpad_rs::action_records::{
-    AnimationDirection, MovementSpeed, ParameterAnimationSettings, PresentationMode,
-    ScrollPlacement,
+    AnimationDirection, AnimationSettings, MovementSpeed, ParameterAnimationSettings,
+    PresentationMode, ScrollPlacement,
 };
 use sketchpad_rs::coordinate_measure_records::CoordinateMeasureKind;
 use sketchpad_rs::document::colorized::{ColorBinding, ColorRangeBehavior};
 use sketchpad_rs::document::{
-    Clipboard, Document, IterationDepth, Kind, Point, SampledImageDistortion, TextStyleCommand,
+    Clipboard, Document, IterationDepth, Kind, LineMode, Point, SampledImageDistortion,
+    TextStyleCommand,
 };
 use sketchpad_rs::function_records::PlotPresentation;
 use sketchpad_rs::graph::GridForm;
 use sketchpad_rs::plot_points_records::PlotPointsMode;
 use sketchpad_rs::style_records::{LinePattern, LineWidth, PointStyle, RgbColor};
 use sketchpad_rs::value_equation_records::ValueEquationKind;
+use std::str::FromStr;
 use std::{env, fs, path::Path};
 
-fn two_ids(rest: &str) -> Result<(usize, usize), String> {
+const DEFAULT_ORIGIN: Point = Point { x: 199., y: 125. };
+const PX_PER_CM: f64 = 37.79527559055118;
+
+fn parse_val<T: FromStr>(text: &str, message: &str) -> Result<T, String> {
+    text.parse().map_err(|_| message.into())
+}
+
+fn parse_ids(rest: &str, message: &str) -> Result<Vec<usize>, String> {
+    rest.split_whitespace()
+        .map(|part| parse_val(part, message))
+        .collect()
+}
+
+fn parse_csv_ids(text: &str, message: &str) -> Result<Vec<usize>, String> {
+    text.split(',').map(|part| parse_val(part, message)).collect()
+}
+
+fn parse_n_ids<const N: usize>(
+    rest: &str,
+    expected: &str,
+    message: &str,
+) -> Result<[usize; N], String> {
+    let ids = parse_ids(rest, message)?;
+    ids.try_into().map_err(|_| expected.into())
+}
+
+fn parse_id_f64_f64(rest: &str, expected: &str) -> Result<(usize, f64, f64), String> {
     let parts: Vec<_> = rest.split_whitespace().collect();
-    if parts.len() != 2 {
-        return Err("expected two object IDs".into());
-    }
+    let [id, a, b] = parts.as_slice() else {
+        return Err(expected.into());
+    };
     Ok((
-        parts[0].parse().map_err(|_| "invalid first object ID")?,
-        parts[1].parse().map_err(|_| "invalid second object ID")?,
+        parse_val(id, "invalid object ID")?,
+        parse_val(a, "invalid first number")?,
+        parse_val(b, "invalid second number")?,
     ))
+}
+
+fn parse_on_off(text: &str, expected: &str) -> Result<bool, String> {
+    match text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(expected.into()),
+    }
+}
+
+fn parse_page_index(text: &str, err: &str) -> Result<usize, String> {
+    let page: usize = parse_val(text, err)?;
+    page.checked_sub(1).ok_or_else(|| "page numbers start at 1".into())
+}
+
+fn parse_animation_direction(text: &str) -> Result<AnimationDirection, String> {
+    match text {
+        "forward" => Ok(AnimationDirection::Forward),
+        "backward" => Ok(AnimationDirection::Backward),
+        "bidirectional" => Ok(AnimationDirection::Bidirectional),
+        "random" => Ok(AnimationDirection::Random),
+        _ => Err("invalid animation direction".into()),
+    }
+}
+
+fn parse_travel_once(text: &str) -> Result<bool, String> {
+    match text {
+        "once" => Ok(true),
+        "repeat" => Ok(false),
+        _ => Err("expected once or repeat".into()),
+    }
+}
+
+fn parse_animation_spec(
+    document: &Document,
+    parts: &[&str],
+) -> Result<(usize, AnimationSettings), String> {
+    let target: usize = parse_val(parts[0], "invalid animation target")?;
+    let mut settings = document
+        .animation_button_default_settings(target)
+        .ok_or("invalid animation target")?;
+    if let Some(direction) = parts.get(1) {
+        settings.direction = parse_animation_direction(direction)?;
+    }
+    if let Some(speed) = parts.get(2) {
+        settings.speed = parse_val(speed, "invalid animation speed")?;
+    }
+    if let Some(travel) = parts.get(3) {
+        settings.once = parse_travel_once(travel)?;
+    }
+    Ok((target, settings))
+}
+
+fn parse_text_style_command(flag: &str) -> Result<TextStyleCommand, String> {
+    match flag {
+        "bold" => Ok(TextStyleCommand::Bold),
+        "italic" => Ok(TextStyleCommand::Italic),
+        "underline" => Ok(TextStyleCommand::Underline),
+        "larger" => Ok(TextStyleCommand::IncreaseSize),
+        "smaller" => Ok(TextStyleCommand::DecreaseSize),
+        _ => Err("expected bold, italic, underline, larger, or smaller".into()),
+    }
+}
+
+fn active_or_default_frame(document: &mut Document) -> Result<usize, String> {
+    match document.active_coordinate_system() {
+        Some(frame) => Ok(frame),
+        None => document.add_default_coordinate_system(DEFAULT_ORIGIN),
+    }
+}
+
+fn kind_at(document: &Document, id: usize) -> Option<&Kind> {
+    document
+        .objects()
+        .get(id.saturating_sub(1))
+        .map(|object| &object.kind)
+}
+
+fn select_single(document: &mut Document, id: usize) {
+    document.selected.clear();
+    document.selected.insert(id);
+}
+
+fn two_ids(rest: &str) -> Result<(usize, usize), String> {
+    let [first, second] = parse_n_ids(rest, "expected two object IDs", "invalid object ID")?;
+    Ok((first, second))
 }
 
 fn number_anchor(rest: &str) -> Result<(i16, i16), String> {
@@ -31,21 +146,19 @@ fn number_anchor(rest: &str) -> Result<(i16, i16), String> {
     let [x, y] = parts.as_slice() else {
         return Err("expected x y".into());
     };
-    Ok((
-        x.parse().map_err(|_| "invalid x")?,
-        y.parse().map_err(|_| "invalid y")?,
-    ))
+    Ok((parse_val(x, "invalid x")?, parse_val(y, "invalid y")?))
 }
 
 pub(crate) fn replay(path: &str) -> Result<(), String> {
     let source = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let mut document = Document::new();
     let mut clipboard: Option<Clipboard> = None;
-    for (index, raw) in source.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+    for (index, line) in source
+        .lines()
+        .enumerate()
+        .map(|(index, raw)| (index, raw.trim()))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+    {
         if index >= 10_000 {
             return Err("replay is limited to 10,000 lines".into());
         }
@@ -155,11 +268,8 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                             "expected measurement_precision ID,ID,... DECIMAL_PLACES".into()
                         );
                     };
-                    let ids = ids
-                        .split(',')
-                        .map(|id| id.parse::<usize>().map_err(|_| "Invalid measurement ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let precision = precision.parse().map_err(|_| "Invalid precision")?;
+                    let ids = parse_csv_ids(ids, "Invalid measurement ID")?;
+                    let precision = parse_val(precision, "Invalid precision")?;
                     if command == "numeric_precision" {
                         document.set_numeric_precision(&ids, precision)?;
                     } else {
@@ -170,13 +280,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let (ids, expression) = rest
                         .split_once(' ')
                         .ok_or("expected ID,ID,... EXPRESSION")?;
-                    let sources = ids
-                        .split(',')
-                        .map(|id| {
-                            id.parse::<usize>()
-                                .map_err(|_| "Invalid calculation source ID")
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let sources = parse_csv_ids(ids, "Invalid calculation source ID")?;
                     let id = document.add_multi_calculation(
                         &sources,
                         expression,
@@ -246,15 +350,13 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: merge_points {source} {target}", index + 1);
                 }
                 "custom_map" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|part| part.parse::<usize>().map_err(|_| "invalid point ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let [seed, output, replacement] = ids.as_slice() else {
-                        return Err("expected custom_map SEED OUTPUT REPLACEMENT".into());
-                    };
-                    let carried = document.custom_transform_carried(*seed, *output)?;
-                    let id = document.add_mapped_element(*output, *seed, *replacement, &carried)?;
+                    let [seed, output, replacement] = parse_n_ids(
+                        rest,
+                        "expected custom_map SEED OUTPUT REPLACEMENT",
+                        "invalid point ID",
+                    )?;
+                    let carried = document.custom_transform_carried(seed, output)?;
+                    let id = document.add_mapped_element(output, seed, replacement, &carried)?;
                     println!("line {}: custom_map -> object {id}", index + 1);
                 }
                 "import_png" => {
@@ -264,73 +366,66 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     };
                     let png = read(path)?;
                     let at = Point {
-                        x: x.parse().map_err(|_| "invalid picture x")?,
-                        y: y.parse().map_err(|_| "invalid picture y")?,
+                        x: parse_val(x, "invalid picture x")?,
+                        y: parse_val(y, "invalid picture y")?,
                     };
                     let id = document.import_png(&png, at)?;
                     println!("line {}: import_png -> object {id}", index + 1);
                 }
                 "picture_function" => {
-                    let source: usize = rest.parse().map_err(|_| "invalid picture ID")?;
-                    let id = document.add_picture_function(source, Point { x: 199.0, y: 125.0 })?;
+                    let source = parse_val(rest, "invalid picture ID")?;
+                    let id = document.add_picture_function(source, DEFAULT_ORIGIN)?;
                     println!("line {}: picture_function -> object {id}", index + 1);
                 }
                 "move_image" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    let [id, x, y] = parts.as_slice() else {
-                        return Err("expected picture ID x y".into());
+                    let (id, x, y) = parse_id_f64_f64(rest, "expected picture ID x y")?;
+                    document.move_image(id, Point { x, y })?;
+                }
+                "length" | "circumference" | "radius" | "perimeter" | "arc_angle"
+                | "arc_length" => {
+                    let host: usize = parse_val(rest, "invalid object ID")?;
+                    let kind = match command {
+                        "length" => Kind::SegmentLength(host),
+                        "circumference" => Kind::CircleCircumference(host),
+                        "radius" => Kind::CircleRadius(host),
+                        "perimeter" => Kind::PolygonPerimeter(host),
+                        "arc_angle" => Kind::ArcAngle(host),
+                        _ => Kind::ArcLength(host),
                     };
-                    document.move_image(
-                        id.parse().map_err(|_| "invalid picture ID")?,
-                        Point {
-                            x: x.parse().map_err(|_| "invalid picture x")?,
-                            y: y.parse().map_err(|_| "invalid picture y")?,
-                        },
-                    )?;
+                    let id = document.add(kind);
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
-                "length" => {
-                    let segment: usize = rest.parse().map_err(|_| "invalid segment ID")?;
-                    let id = document.add(Kind::SegmentLength(segment));
-                    println!("line {}: length -> object {id}", index + 1);
-                }
-                "distance" => {
+                "distance" | "distance_to_line" => {
                     let (a, b) = two_ids(rest)?;
-                    let id = document.add(Kind::PointDistance(a, b));
-                    println!("line {}: distance -> object {id}", index + 1);
-                }
-                "distance_to_line" => {
-                    let (point, host) = two_ids(rest)?;
-                    let id = document.add(Kind::PointLineDistance(point, host));
-                    println!("line {}: distance_to_line -> object {id}", index + 1);
+                    let kind = if command == "distance" {
+                        Kind::PointDistance(a, b)
+                    } else {
+                        Kind::PointLineDistance(a, b)
+                    };
+                    let id = document.add(kind);
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "coordinate_system" => {
                     let values = rest.split_whitespace().collect::<Vec<_>>();
                     let origin = match values.as_slice() {
-                        [] => Point { x: 199., y: 125. },
+                        [] => DEFAULT_ORIGIN,
                         [x, y] => Point {
-                            x: x.parse().map_err(|_| "invalid origin x")?,
-                            y: y.parse().map_err(|_| "invalid origin y")?,
+                            x: parse_val(x, "invalid origin x")?,
+                            y: parse_val(y, "invalid origin y")?,
                         },
                         _ => return Err("expected optional origin x y".into()),
                     };
                     let id = document.add_default_coordinate_system(origin)?;
                     println!("line {}: coordinate_system -> object {id}", index + 1);
                 }
-                "coordinate_system_at_point" => {
-                    let origin: usize = rest.parse().map_err(|_| "invalid origin point ID")?;
-                    let id = document.add_coordinate_system_at_point(origin)?;
-                    println!(
-                        "line {}: coordinate_system_at_point -> object {id}",
-                        index + 1
-                    );
-                }
-                "coordinate_system_from_circle" => {
-                    let circle: usize = rest.parse().map_err(|_| "invalid circle ID")?;
-                    let id = document.add_coordinate_system_from_circle(circle)?;
-                    println!(
-                        "line {}: coordinate_system_from_circle -> object {id}",
-                        index + 1
-                    );
+                "coordinate_system_at_point" | "coordinate_system_from_circle" => {
+                    let source = parse_val(rest, "invalid source ID")?;
+                    let id = if command == "coordinate_system_at_point" {
+                        document.add_coordinate_system_at_point(source)?
+                    } else {
+                        document.add_coordinate_system_from_circle(source)?
+                    };
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "coordinate_system_from_distances" => {
                     let mut origin = None;
@@ -340,15 +435,15 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                             if origin.is_some() {
                                 return Err("duplicate origin".into());
                             }
-                            origin = Some(id.parse().map_err(|_| "invalid origin ID")?);
+                            origin = Some(parse_val(id, "invalid origin ID")?);
                         } else {
-                            distances.push(value.parse().map_err(|_| "invalid distance ID")?);
+                            distances.push(parse_val(value, "invalid distance ID")?);
                         }
                     }
                     let id = document.add_coordinate_system_from_distances(
                         origin,
                         &distances,
-                        Point { x: 199., y: 125. },
+                        DEFAULT_ORIGIN,
                     )?;
                     println!(
                         "line {}: coordinate_system_from_distances -> object {id}",
@@ -356,33 +451,18 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     );
                 }
                 "mark_coordinate_system" => {
-                    let selected: usize = rest.parse().map_err(|_| "invalid graph object ID")?;
+                    let selected = parse_val(rest, "invalid graph object ID")?;
                     let frame = document.mark_coordinate_system(selected)?;
                     println!("line {}: marked coordinate system {frame}", index + 1);
                 }
-                "show_grid" => {
-                    let visible = match rest {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err("expected show_grid on or off".into()),
-                    };
-                    document.set_grid_visible(visible);
-                }
-                "snap_points" => {
-                    let enabled = match rest {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err("expected snap_points on or off".into()),
-                    };
-                    document.set_snap_points(enabled);
-                }
-                "dotted_grid" => {
-                    let dotted = match rest {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err("expected dotted_grid on or off".into()),
-                    };
-                    document.set_grid_dotted(dotted);
+                "show_grid" | "snap_points" | "dotted_grid" | "trigonometric_axis" => {
+                    let enabled = parse_on_off(rest, &format!("expected {command} on or off"))?;
+                    match command {
+                        "show_grid" => document.set_grid_visible(enabled),
+                        "snap_points" => document.set_snap_points(enabled),
+                        "dotted_grid" => document.set_grid_dotted(enabled),
+                        _ => document.set_axis_trigonometric(enabled)?,
+                    }
                 }
                 "grid_form" => {
                     let form = match rest {
@@ -393,20 +473,12 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     };
                     document.set_grid_form(form)?;
                 }
-                "trigonometric_axis" => {
-                    let enabled = match rest {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err("expected trigonometric_axis on or off".into()),
-                    };
-                    document.set_axis_trigonometric(enabled)?;
-                }
                 "axis_labels" => {
                     let parts = rest.split_whitespace().collect::<Vec<_>>();
                     let [id, format] = parts.as_slice() else {
                         return Err("expected axis_labels ID decimal|pi".into());
                     };
-                    let id = id.parse().map_err(|_| "invalid axis object ID")?;
+                    let id = parse_val(id, "invalid axis object ID")?;
                     let pi = match *format {
                         "decimal" => false,
                         "pi" => true,
@@ -419,10 +491,8 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let [id, samples, distortion] = parts.as_slice() else {
                         return Err("expected sampled_picture ID SAMPLES none|some|most|all".into());
                     };
-                    let id = id
-                        .parse()
-                        .map_err(|_| "invalid sampled-picture object ID")?;
-                    let samples = samples.parse().map_err(|_| "invalid sample count")?;
+                    let id = parse_val(id, "invalid sampled-picture object ID")?;
+                    let samples = parse_val(samples, "invalid sample count")?;
                     let distortion = match *distortion {
                         "none" => SampledImageDistortion::None,
                         "some" => SampledImageDistortion::Some,
@@ -441,14 +511,9 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let [id, value] = parts.as_slice() else {
                         return Err("expected trace ID on|off".into());
                     };
-                    let id: usize = id.parse().map_err(|_| "invalid trace object ID")?;
-                    let tracing = match *value {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err("expected trace ID on|off".into()),
-                    };
-                    document.selected.clear();
-                    document.selected.insert(id);
+                    let id = parse_val(id, "invalid trace object ID")?;
+                    let tracing = parse_on_off(value, "expected trace ID on|off")?;
+                    select_single(&mut document, id);
                     if document.set_selected_tracing(tracing)? != 1 {
                         return Err("trace target did not change".into());
                     }
@@ -525,23 +590,14 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "slope" => {
-                    let line: usize = rest.parse().map_err(|_| "invalid line ID")?;
-                    let frame = match document.active_coordinate_system() {
-                        Some(frame) => frame,
-                        None => {
-                            document.add_default_coordinate_system(Point { x: 199., y: 125. })?
-                        }
-                    };
+                    let line = parse_val(rest, "invalid line ID")?;
+                    let frame = active_or_default_frame(&mut document)?;
                     let id = document.add(Kind::SlopeMeasurement(line, frame));
                     println!("line {}: slope -> object {id}", index + 1);
                 }
                 "point_value" => {
-                    let first: usize = rest.parse().map_err(|_| "invalid constrained point ID")?;
-                    let second = match document
-                        .objects()
-                        .get(first.saturating_sub(1))
-                        .map(|object| &object.kind)
-                    {
+                    let first = parse_val(rest, "invalid constrained point ID")?;
+                    let second = match kind_at(&document, first) {
                         Some(
                             Kind::PointOnSegment(host, _)
                             | Kind::PointOnRay(host, _)
@@ -565,22 +621,13 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: point_value -> object {id}", index + 1);
                 }
                 "equation" => {
-                    let first: usize = rest.parse().map_err(|_| "invalid line or circle ID")?;
-                    let kind = match document
-                        .objects()
-                        .get(first.saturating_sub(1))
-                        .map(|object| &object.kind)
-                    {
+                    let first = parse_val(rest, "invalid line or circle ID")?;
+                    let kind = match kind_at(&document, first) {
                         Some(kind) if kind.is_line() => ValueEquationKind::LineEquation,
                         Some(kind) if kind.is_circle() => ValueEquationKind::CircleEquation,
                         _ => return Err("equation requires a line or circle".into()),
                     };
-                    let second = match document.active_coordinate_system() {
-                        Some(frame) => frame,
-                        None => {
-                            document.add_default_coordinate_system(Point { x: 199., y: 125. })?
-                        }
-                    };
+                    let second = active_or_default_frame(&mut document)?;
                     let id = document.add(Kind::ValueEquation {
                         kind,
                         first,
@@ -598,10 +645,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                         "ordinate" => CoordinateMeasureKind::Ordinate,
                         _ => CoordinateMeasureKind::CoordinateDistance,
                     };
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|s| s.parse::<usize>().map_err(|_| "invalid point ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let ids = parse_ids(rest, "invalid point ID")?;
                     let (first, second) = match ids.as_slice() {
                         [first] if kind != CoordinateMeasureKind::CoordinateDistance => {
                             (*first, None)
@@ -620,12 +664,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     {
                         return Err("coordinate measurement requires point IDs".into());
                     }
-                    let frame = match document.active_coordinate_system() {
-                        Some(frame) => frame,
-                        None => {
-                            document.add_default_coordinate_system(Point { x: 199., y: 125. })?
-                        }
-                    };
+                    let frame = active_or_default_frame(&mut document)?;
                     let id = document.add(Kind::CoordinateMeasurement {
                         kind,
                         first,
@@ -634,19 +673,22 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     });
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
-                "function" => {
+                "function" | "plot_function" | "plot_function_degrees" => {
                     let expression = sketchpad_rs::function_records::SimpleFunction::parse(rest)?;
-                    let id = document.add_function_definition(expression)?;
-                    println!("line {}: function -> object {id}", index + 1);
-                }
-                "plot_function" => {
-                    let expression = sketchpad_rs::function_records::SimpleFunction::parse(rest)?;
-                    let id = document.plot_new_function(expression, Point { x: 199., y: 125. })?;
-                    println!("line {}: plot_function -> object {id}", index + 1);
+                    let id = match command {
+                        "function" => document.add_function_definition(expression)?,
+                        "plot_function" => document.plot_new_function(expression, DEFAULT_ORIGIN)?,
+                        _ => document.plot_new_function_with_angle_unit(
+                            expression,
+                            DEFAULT_ORIGIN,
+                            false,
+                        )?,
+                    };
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "plot_existing_function" => {
-                    let definition = rest.parse::<usize>().map_err(|_| "invalid function ID")?;
-                    let id = document.plot_function(definition, Point { x: 199., y: 125. })?;
+                    let definition = parse_val(rest, "invalid function ID")?;
+                    let id = document.plot_function(definition, DEFAULT_ORIGIN)?;
                     println!("line {}: plot_existing_function -> object {id}", index + 1);
                 }
                 "differentiate" | "differentiate_radians" | "differentiate_degrees" => {
@@ -753,46 +795,21 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     )?;
                     println!("line {}: plot_properties -> object {id}", index + 1);
                 }
-                "plot_function_degrees" => {
-                    let expression = sketchpad_rs::function_records::SimpleFunction::parse(rest)?;
-                    let id = document.plot_new_function_with_angle_unit(
-                        expression,
-                        Point { x: 199., y: 125. },
-                        false,
-                    )?;
-                    println!("line {}: plot_function_degrees -> object {id}", index + 1);
-                }
                 "ratio" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|part| part.parse::<usize>().map_err(|_| "invalid point ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let [a, b, c] = ids.as_slice() else {
-                        return Err("expected origin, base, and target point IDs".into());
-                    };
-                    if document.ratio_for_points(*a, *b, *c).is_none() {
+                    let [a, b, c] = parse_n_ids(
+                        rest,
+                        "expected origin, base, and target point IDs",
+                        "invalid point ID",
+                    )?;
+                    if document.ratio_for_points(a, b, c).is_none() {
                         return Err("ratio requires a nonzero base between two points".into());
                     }
-                    let id = document.add(Kind::PointRatio(*a, *b, *c));
+                    let id = document.add(Kind::PointRatio(a, b, c));
                     println!("line {}: ratio -> object {id}", index + 1);
                 }
-                "circumference" => {
-                    let circle: usize = rest.parse().map_err(|_| "invalid circle ID")?;
-                    let id = document.add(Kind::CircleCircumference(circle));
-                    println!("line {}: circumference -> object {id}", index + 1);
-                }
-                "radius" => {
-                    let circle: usize = rest.parse().map_err(|_| "invalid circle ID")?;
-                    let id = document.add(Kind::CircleRadius(circle));
-                    println!("line {}: radius -> object {id}", index + 1);
-                }
                 "area" => {
-                    let host: usize = rest.parse().map_err(|_| "invalid object ID")?;
-                    let kind = if document
-                        .objects()
-                        .get(host.saturating_sub(1))
-                        .is_some_and(|o| o.kind.is_polygon())
-                    {
+                    let host = parse_val(rest, "invalid object ID")?;
+                    let kind = if kind_at(&document, host).is_some_and(Kind::is_polygon) {
                         Kind::PolygonArea(host)
                     } else {
                         Kind::CircleArea(host)
@@ -801,13 +818,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: area -> object {id}", index + 1);
                 }
                 "polygon" => {
-                    let vertices = rest
-                        .split_whitespace()
-                        .map(|part| {
-                            part.parse::<usize>()
-                                .map_err(|_| "invalid polygon vertex ID")
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let vertices = parse_ids(rest, "invalid polygon vertex ID")?;
                     if vertices.len() < 3 {
                         return Err("polygon requires at least three point IDs".into());
                     }
@@ -820,59 +831,25 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                         return Err("expected opacity OBJECT_ID 0..65535".into());
                     };
                     document.set_object_polygon_opacity(
-                        id.parse().map_err(|_| "invalid object ID")?,
-                        opacity.parse().map_err(|_| "invalid opacity")?,
+                        parse_val(id, "invalid object ID")?,
+                        parse_val(opacity, "invalid opacity")?,
                     )?;
                 }
-                "perimeter" => {
-                    let polygon: usize = rest.parse().map_err(|_| "invalid polygon ID")?;
-                    let id = document.add(Kind::PolygonPerimeter(polygon));
-                    println!("line {}: perimeter -> object {id}", index + 1);
-                }
-                "hide_show_button" => {
-                    let targets = rest
-                        .split_whitespace()
-                        .map(|part| part.parse().map_err(|_| "invalid button target ID"))
-                        .collect::<Result<Vec<usize>, &str>>()?;
-                    let id = document.add_hide_show_button_for_targets(&targets)?;
-                    println!("line {}: hide_show_button -> object {id}", index + 1);
-                }
-                "sound_button" => {
-                    let functions = rest
-                        .split_whitespace()
-                        .map(|part| part.parse().map_err(|_| "invalid Sound function ID"))
-                        .collect::<Result<Vec<usize>, &str>>()?;
-                    let id = document.add_sound_button_for_functions(&functions)?;
-                    println!("line {}: sound_button -> object {id}", index + 1);
+                "hide_show_button" | "sound_button" => {
+                    let targets = parse_ids(rest, "invalid button target ID")?;
+                    let id = if command == "hide_show_button" {
+                        document.add_hide_show_button_for_targets(&targets)?
+                    } else {
+                        document.add_sound_button_for_functions(&targets)?
+                    };
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "animation_button" => {
                     let parts = rest.split_whitespace().collect::<Vec<_>>();
                     if parts.is_empty() || parts.len() > 4 {
                         return Err("expected target [forward|backward|bidirectional|random] [speed] [once|repeat]".into());
                     }
-                    let target: usize = parts[0].parse().map_err(|_| "invalid button target ID")?;
-                    let mut settings = document
-                        .animation_button_default_settings(target)
-                        .ok_or("invalid animation target")?;
-                    if let Some(direction) = parts.get(1) {
-                        settings.direction = match *direction {
-                            "forward" => AnimationDirection::Forward,
-                            "backward" => AnimationDirection::Backward,
-                            "bidirectional" => AnimationDirection::Bidirectional,
-                            "random" => AnimationDirection::Random,
-                            _ => return Err("invalid animation direction".into()),
-                        };
-                    }
-                    if let Some(speed) = parts.get(2) {
-                        settings.speed = speed.parse().map_err(|_| "invalid animation speed")?;
-                    }
-                    if let Some(travel) = parts.get(3) {
-                        settings.once = match *travel {
-                            "once" => true,
-                            "repeat" => false,
-                            _ => return Err("expected once or repeat".into()),
-                        };
-                    }
+                    let (target, settings) = parse_animation_spec(&document, &parts)?;
                     let id = document.add_animation_button_with_settings(target, settings)?;
                     println!("line {}: animation_button -> object {id}", index + 1);
                 }
@@ -908,37 +885,27 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     if !(7..=8).contains(&parts.len()) {
                         return Err("expected target direction rate continuous|discrete step min max [once|repeat]".into());
                     }
-                    let target: usize = parts[0].parse().map_err(|_| "invalid parameter target")?;
+                    let target: usize = parse_val(parts[0], "invalid parameter target")?;
                     let mut settings = document
                         .animation_button_default_settings(target)
                         .ok_or("invalid parameter target")?;
                     if settings.parameter.is_none() {
                         return Err("target is not a parameter".into());
                     }
-                    settings.direction = match parts[1] {
-                        "forward" => AnimationDirection::Forward,
-                        "backward" => AnimationDirection::Backward,
-                        "bidirectional" => AnimationDirection::Bidirectional,
-                        "random" => AnimationDirection::Random,
-                        _ => return Err("invalid animation direction".into()),
-                    };
-                    settings.speed = parts[2].parse().map_err(|_| "invalid parameter rate")?;
+                    settings.direction = parse_animation_direction(parts[1])?;
+                    settings.speed = parse_val(parts[2], "invalid parameter rate")?;
                     settings.parameter = Some(ParameterAnimationSettings {
                         discrete: match parts[3] {
                             "continuous" => false,
                             "discrete" => true,
                             _ => return Err("expected continuous or discrete".into()),
                         },
-                        step: parts[4].parse().map_err(|_| "invalid parameter step")?,
-                        min: parts[5].parse().map_err(|_| "invalid parameter minimum")?,
-                        max: parts[6].parse().map_err(|_| "invalid parameter maximum")?,
+                        step: parse_val(parts[4], "invalid parameter step")?,
+                        min: parse_val(parts[5], "invalid parameter minimum")?,
+                        max: parse_val(parts[6], "invalid parameter maximum")?,
                     });
                     if let Some(travel) = parts.get(7) {
-                        settings.once = match *travel {
-                            "once" => true,
-                            "repeat" => false,
-                            _ => return Err("expected once or repeat".into()),
-                        };
+                        settings.once = parse_travel_once(travel)?;
                     }
                     let id = document.add_animation_button_with_settings(target, settings)?;
                     println!(
@@ -953,32 +920,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                         if parts.len() > 4 {
                             return Err("expected target[:direction[:speed[:once|repeat]]]".into());
                         }
-                        let target: usize =
-                            parts[0].parse().map_err(|_| "invalid animation target")?;
-                        let mut settings = document
-                            .animation_button_default_settings(target)
-                            .ok_or("invalid animation target")?;
-                        if let Some(direction) = parts.get(1) {
-                            settings.direction = match *direction {
-                                "forward" => AnimationDirection::Forward,
-                                "backward" => AnimationDirection::Backward,
-                                "bidirectional" => AnimationDirection::Bidirectional,
-                                "random" => AnimationDirection::Random,
-                                _ => return Err("invalid animation direction".into()),
-                            };
-                        }
-                        if let Some(speed) = parts.get(2) {
-                            settings.speed =
-                                speed.parse().map_err(|_| "invalid animation speed")?;
-                        }
-                        if let Some(travel) = parts.get(3) {
-                            settings.once = match *travel {
-                                "once" => true,
-                                "repeat" => false,
-                                _ => return Err("expected once or repeat".into()),
-                            };
-                        }
-                        targets.push((target, settings));
+                        targets.push(parse_animation_spec(&document, &parts)?);
                     }
                     let id = document.add_animation_button_for_targets_with_settings(&targets)?;
                     println!("line {}: animation_button_multi -> object {id}", index + 1);
@@ -1053,116 +995,78 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: add_page -> page {page}", index + 1);
                 }
                 "copy_page" => {
-                    let page: usize = rest.parse().map_err(|_| "invalid page number")?;
-                    if page == 0 {
-                        return Err("page numbers start at 1".into());
-                    }
-                    let added = document.copy_page(page - 1)?;
+                    let page = parse_page_index(rest, "invalid page number")?;
+                    let added = document.copy_page(page)?;
                     println!("line {}: copy_page -> page {added}", index + 1);
                 }
                 "rename_page" => {
                     let (page, name) = rest
                         .split_once(char::is_whitespace)
                         .ok_or("expected page number and name")?;
-                    let page: usize = page.parse().map_err(|_| "invalid page number")?;
-                    if page == 0 {
-                        return Err("page numbers start at 1".into());
-                    }
-                    document.set_page_name(page - 1, name.trim())?;
+                    document.set_page_name(
+                        parse_page_index(page, "invalid page number")?,
+                        name.trim(),
+                    )?;
                 }
                 "remove_page" => {
-                    let page: usize = rest.parse().map_err(|_| "invalid page number")?;
-                    if page == 0 {
-                        return Err("page numbers start at 1".into());
-                    }
-                    document.remove_page(page - 1)?;
+                    document.remove_page(parse_page_index(rest, "invalid page number")?)?;
                 }
                 "move_page" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
                     let [from, to] = parts.as_slice() else {
                         return Err("expected source and destination page numbers".into());
                     };
-                    let from: usize = from.parse().map_err(|_| "invalid source page")?;
-                    let to: usize = to.parse().map_err(|_| "invalid destination page")?;
-                    if from == 0 || to == 0 {
-                        return Err("page numbers start at 1".into());
-                    }
-                    document.move_page(from - 1, to - 1)?;
+                    document.move_page(
+                        parse_page_index(from, "invalid source page")?,
+                        parse_page_index(to, "invalid destination page")?,
+                    )?;
                 }
                 "page" => {
-                    let page: usize = rest.parse().map_err(|_| "invalid page number")?;
-                    if page == 0 || page > document.page_count {
+                    let page = parse_page_index(rest, "invalid page number")?;
+                    if page >= document.page_count {
                         return Err("page number is outside this document".into());
                     }
-                    document.active_page = page - 1;
+                    document.active_page = page;
                 }
                 "link_page_button" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
                     if !matches!(parts.len(), 1 | 2) {
                         return Err("expected destination page and optional button ordinal".into());
                     }
-                    let page: usize = parts[0].parse().map_err(|_| "invalid destination page")?;
-                    if page == 0 {
-                        return Err("destination pages start at 1".into());
-                    }
+                    let page = parse_page_index(parts[0], "invalid destination page")?;
                     let ordinal = parts
                         .get(1)
-                        .map(|part| {
-                            part.parse()
-                                .map_err(|_| "invalid destination button ordinal")
-                        })
+                        .map(|part| parse_val(part, "invalid destination button ordinal"))
                         .transpose()?;
-                    let id = document.add_link_page_button_with_target(page - 1, ordinal)?;
+                    let id = document.add_link_page_button_with_target(page, ordinal)?;
                     println!("line {}: link_page_button -> object {id}", index + 1);
                 }
                 "activate_button" => {
-                    let id: usize = rest.parse().map_err(|_| "invalid button ID")?;
+                    let id = parse_val(rest, "invalid button ID")?;
                     document.activate_hide_show_button(id)?;
                     println!("line {}: activate_button {id}", index + 1);
                 }
-                "arc_angle" => {
-                    let arc: usize = rest.parse().map_err(|_| "invalid arc ID")?;
-                    let id = document.add(Kind::ArcAngle(arc));
-                    println!("line {}: arc_angle -> object {id}", index + 1);
-                }
-                "arc_length" => {
-                    let arc: usize = rest.parse().map_err(|_| "invalid arc ID")?;
-                    let id = document.add(Kind::ArcLength(arc));
-                    println!("line {}: arc_length -> object {id}", index + 1);
-                }
                 "angle" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected three point IDs".into());
-                    }
-                    let a = parts[0].parse().map_err(|_| "invalid first point ID")?;
-                    let b = parts[1].parse().map_err(|_| "invalid vertex point ID")?;
-                    let c = parts[2].parse().map_err(|_| "invalid third point ID")?;
+                    let [a, b, c] =
+                        parse_n_ids(rest, "expected three point IDs", "invalid point ID")?;
                     let id = document.add(Kind::AngleMeasurement(a, b, c));
                     println!("line {}: angle -> object {id}", index + 1);
                 }
                 "point" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 2 {
+                    let [x, y] = parts.as_slice() else {
                         return Err("expected x y".into());
-                    }
-                    let x = parts[0].parse().map_err(|_| "invalid x coordinate")?;
-                    let y = parts[1].parse().map_err(|_| "invalid y coordinate")?;
-                    let id = document.add(Kind::Free(Point { x, y }));
+                    };
+                    let id = document.add(Kind::Free(Point {
+                        x: parse_val(x, "invalid x coordinate")?,
+                        y: parse_val(y, "invalid y coordinate")?,
+                    }));
                     println!("line {}: point -> object {id}", index + 1);
                 }
                 "text" => {
                     let mut parts = rest.splitn(3, char::is_whitespace);
-                    let x: f64 = parts
-                        .next()
-                        .ok_or("expected text x")?
-                        .parse()
-                        .map_err(|_| "invalid text x")?;
-                    let y: f64 = parts
-                        .next()
-                        .ok_or("expected text y")?
-                        .parse()
-                        .map_err(|_| "invalid text y")?;
+                    let x = parse_val(parts.next().ok_or("expected text x")?, "invalid text x")?;
+                    let y = parse_val(parts.next().ok_or("expected text y")?, "invalid text y")?;
                     let content = parts
                         .next()
                         .ok_or("expected text content")?
@@ -1170,120 +1074,81 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let id = document.add_text(&content, Point { x, y })?;
                     println!("line {}: text -> object {id}", index + 1);
                 }
-                "edit_text" => {
+                "edit_text" | "text_edit" => {
                     let (id, content) = rest
                         .split_once(char::is_whitespace)
-                        .ok_or("expected edit_text ID CONTENT")?;
-                    let id = id.parse::<usize>().map_err(|_| "invalid text ID")?;
+                        .ok_or("expected text ID and content")?;
+                    let id = parse_val(id, "invalid text ID")?;
                     document.edit_text(id, &content.replace("\\n", "\n"))?;
-                    println!("line {}: edit_text -> object {id}", index + 1);
+                    if command == "edit_text" {
+                        println!("line {}: edit_text -> object {id}", index + 1);
+                    }
                 }
                 "format_text" => {
                     let (id, flag) = rest
                         .split_once(char::is_whitespace)
                         .ok_or("expected format_text ID bold|italic|underline|larger|smaller")?;
-                    let id = id.parse::<usize>().map_err(|_| "invalid text ID")?;
-                    let command = match flag {
-                        "bold" => TextStyleCommand::Bold,
-                        "italic" => TextStyleCommand::Italic,
-                        "underline" => TextStyleCommand::Underline,
-                        "larger" => TextStyleCommand::IncreaseSize,
-                        "smaller" => TextStyleCommand::DecreaseSize,
-                        _ => {
-                            return Err(
-                                "expected bold, italic, underline, larger, or smaller".into()
-                            );
-                        }
-                    };
-                    document.selected.clear();
-                    document.selected.insert(id);
-                    document.toggle_selected_text_style(command)?;
+                    let id = parse_val(id, "invalid text ID")?;
+                    let style_cmd = parse_text_style_command(flag)?;
+                    select_single(&mut document, id);
+                    document.toggle_selected_text_style(style_cmd)?;
                     println!("line {}: format_text -> object {id}", index + 1);
                 }
                 "font_text" => {
                     let (id, family) = rest
                         .split_once(char::is_whitespace)
                         .ok_or("expected font_text ID FAMILY")?;
-                    let id = id.parse::<usize>().map_err(|_| "invalid text ID")?;
-                    document.selected.clear();
-                    document.selected.insert(id);
+                    let id = parse_val(id, "invalid text ID")?;
+                    select_single(&mut document, id);
                     document.set_selected_text_family(family.trim())?;
                     println!("line {}: font_text -> object {id}", index + 1);
                 }
                 "format_range" => {
                     let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 4 {
+                    let [id, start, end, flag] = parts.as_slice() else {
                         return Err(
                             "expected format_range ID START END bold|italic|underline|larger|smaller".into()
                         );
-                    }
-                    let id = parts[0].parse::<usize>().map_err(|_| "invalid text ID")?;
-                    let start = parts[1]
-                        .parse::<usize>()
-                        .map_err(|_| "invalid range start")?;
-                    let end = parts[2].parse::<usize>().map_err(|_| "invalid range end")?;
-                    let command = match parts[3] {
-                        "bold" => TextStyleCommand::Bold,
-                        "italic" => TextStyleCommand::Italic,
-                        "underline" => TextStyleCommand::Underline,
-                        "larger" => TextStyleCommand::IncreaseSize,
-                        "smaller" => TextStyleCommand::DecreaseSize,
-                        _ => {
-                            return Err(
-                                "expected bold, italic, underline, larger, or smaller".into()
-                            );
-                        }
                     };
-                    document.format_text_range(id, start, end, command)?;
+                    let id = parse_val(id, "invalid text ID")?;
+                    document.format_text_range(
+                        id,
+                        parse_val(start, "invalid range start")?,
+                        parse_val(end, "invalid range end")?,
+                        parse_text_style_command(flag)?,
+                    )?;
                     println!("line {}: format_range -> object {id}", index + 1);
                 }
                 "format_range_family" => {
                     let parts = rest.splitn(4, char::is_whitespace).collect::<Vec<_>>();
-                    if parts.len() != 4 {
+                    let [id, start, end, family] = parts.as_slice() else {
                         return Err("expected format_range_family ID START END FAMILY".into());
-                    }
-                    let id = parts[0].parse::<usize>().map_err(|_| "invalid text ID")?;
-                    let start = parts[1]
-                        .parse::<usize>()
-                        .map_err(|_| "invalid range start")?;
-                    let end = parts[2].parse::<usize>().map_err(|_| "invalid range end")?;
-                    document.format_text_range_family(id, start, end, parts[3].trim())?;
+                    };
+                    let id = parse_val(id, "invalid text ID")?;
+                    document.format_text_range_family(
+                        id,
+                        parse_val(start, "invalid range start")?,
+                        parse_val(end, "invalid range end")?,
+                        family.trim(),
+                    )?;
                     println!("line {}: format_range_family -> object {id}", index + 1);
                 }
-                "text_edit" => {
-                    let (id, content) = rest
-                        .split_once(char::is_whitespace)
-                        .ok_or("expected text ID and content")?;
-                    let id: usize = id.parse().map_err(|_| "invalid text ID")?;
-                    document.edit_text(id, &content.replace("\\n", "\n"))?;
-                }
                 "text_move" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected text ID x y".into());
-                    }
-                    let id = parts[0].parse().map_err(|_| "invalid text ID")?;
-                    let x = parts[1].parse().map_err(|_| "invalid text x")?;
-                    let y = parts[2].parse().map_err(|_| "invalid text y")?;
+                    let (id, x, y) = parse_id_f64_f64(rest, "expected text ID x y")?;
                     document.move_text(id, Point { x, y })?;
                 }
                 "label" => {
                     let (id, name) = rest
                         .split_once(char::is_whitespace)
                         .ok_or("expected object ID and label")?;
-                    let id: usize = id.parse().map_err(|_| "invalid object ID")?;
-                    document.set_object_label(id, name, true)?;
+                    document.set_object_label(parse_val(id, "invalid object ID")?, name, true)?;
                 }
                 "label_show" => {
                     let (id, state) = rest
                         .split_once(char::is_whitespace)
                         .ok_or("expected object ID and on/off")?;
-                    let id: usize = id.parse().map_err(|_| "invalid object ID")?;
-                    let visible = match state {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err("expected on or off".into()),
-                    };
+                    let id: usize = parse_val(id, "invalid object ID")?;
+                    let visible = parse_on_off(state, "expected on or off")?;
                     let name = document
                         .objects()
                         .get(id.saturating_sub(1))
@@ -1305,120 +1170,78 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: colorize_spectrum -> object {id}", index + 1);
                 }
                 "point_on" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected host ID and x y coordinates".into());
-                    }
-                    let host = parts[0].parse().map_err(|_| "invalid host ID")?;
-                    let x = parts[1].parse().map_err(|_| "invalid x coordinate")?;
-                    let y = parts[2].parse().map_err(|_| "invalid y coordinate")?;
+                    let (host, x, y) =
+                        parse_id_f64_f64(rest, "expected host ID and x y coordinates")?;
                     let kind = document.constrained_point(host, Point { x, y }).ok_or(
                         "host must be a nondegenerate straight path, circle, arc, or polygon",
                     )?;
                     let id = document.add(kind);
                     println!("line {}: point_on -> object {id}", index + 1);
                 }
-                "translate" => {
+                "iterate" | "iterate_point_live" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected source point ID, angle in degrees, distance in centimeters"
-                                .into(),
-                        );
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid source point ID")?;
-                    let angle = parts[1].parse().map_err(|_| "invalid angle")?;
-                    let distance = parts[2].parse().map_err(|_| "invalid distance")?;
-                    let id = document.add(Kind::PolarTranslatedPoint(
-                        source,
-                        angle,
-                        37.79527559055118,
-                        distance,
-                    ));
-                    println!("line {}: translate -> object {id}", index + 1);
-                }
-                "iterate" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
+                    let [seed, image, depth] = parts.as_slice() else {
                         return Err("expected seed ID, first-image ID, and depth".into());
-                    }
-                    let seed = parts[0].parse().map_err(|_| "invalid seed ID")?;
-                    let image = parts[1].parse().map_err(|_| "invalid first-image ID")?;
-                    let depth = parts[2].parse().map_err(|_| "invalid iteration depth")?;
-                    let id =
-                        document.add_point_iteration(seed, image, IterationDepth::Fixed(depth))?;
-                    println!("line {}: iterate -> object {id}", index + 1);
+                    };
+                    let depth = if command == "iterate_point_live" {
+                        IterationDepth::Value(parse_val(depth, "invalid depth")?)
+                    } else {
+                        IterationDepth::Fixed(parse_val(depth, "invalid iteration depth")?)
+                    };
+                    let id = document.add_point_iteration(
+                        parse_val(seed, "invalid seed ID")?,
+                        parse_val(image, "invalid first-image ID")?,
+                        depth,
+                    )?;
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
-                "iterate_segment" => {
+                "iterate_segment"
+                | "iterate_segment_live"
+                | "iterate_circle"
+                | "iterate_circle_live" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 4 {
+                    let [seed, image, host, depth] = parts.as_slice() else {
                         return Err(
-                            "expected seed ID, first-image ID, segment ID, and depth".into()
+                            "expected seed ID, first-image ID, target ID, and depth".into(),
                         );
-                    }
-                    let seed = parts[0].parse().map_err(|_| "invalid seed ID")?;
-                    let image = parts[1].parse().map_err(|_| "invalid first-image ID")?;
-                    let segment = parts[2].parse().map_err(|_| "invalid segment ID")?;
-                    let depth = parts[3].parse().map_err(|_| "invalid iteration depth")?;
-                    let id = document.add_segment_iteration(
-                        seed,
-                        image,
-                        segment,
-                        IterationDepth::Fixed(depth),
-                    )?;
-                    println!("line {}: iterate_segment -> object {id}", index + 1);
-                }
-                "iterate_circle" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 4 {
-                        return Err("expected seed ID, first-image ID, circle ID, and depth".into());
-                    }
-                    let seed = parts[0].parse().map_err(|_| "invalid seed ID")?;
-                    let image = parts[1].parse().map_err(|_| "invalid first-image ID")?;
-                    let circle = parts[2].parse().map_err(|_| "invalid circle ID")?;
-                    let depth = parts[3].parse().map_err(|_| "invalid iteration depth")?;
-                    let id = document.add_circle_iteration(
-                        seed,
-                        image,
-                        circle,
-                        IterationDepth::Fixed(depth),
-                    )?;
-                    println!("line {}: iterate_circle -> object {id}", index + 1);
+                    };
+                    let seed = parse_val(seed, "invalid seed ID")?;
+                    let image = parse_val(image, "invalid first-image ID")?;
+                    let host = parse_val(host, "invalid target ID")?;
+                    let depth = if command.ends_with("_live") {
+                        IterationDepth::Value(parse_val(depth, "invalid depth")?)
+                    } else {
+                        IterationDepth::Fixed(parse_val(depth, "invalid iteration depth")?)
+                    };
+                    let id = if command.starts_with("iterate_segment") {
+                        document.add_segment_iteration(seed, image, host, depth)?
+                    } else {
+                        document.add_circle_iteration(seed, image, host, depth)?
+                    };
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "iterate_mapped" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
                     if !(4..=5).contains(&parts.len()) {
                         return Err("expected SEED_IDS BRANCH_IDS[;BRANCH_IDS...] CARRIED_IDS DEPTH_OR_value:PARAMETER [VISIBLE_BINDING_IDS]".into());
                     }
-                    let ids = |part: &str| {
-                        part.split(',')
-                            .map(|v| {
-                                v.parse::<usize>()
-                                    .map_err(|_| "invalid mapped iteration ID")
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                    };
-                    let seeds = ids(parts[0])?;
+                    let seeds = parse_csv_ids(parts[0], "invalid mapped iteration ID")?;
                     let branches = parts[1]
                         .split(';')
-                        .map(ids)
+                        .map(|part| parse_csv_ids(part, "invalid mapped iteration ID"))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let carried = ids(parts[2])?;
+                    let carried = parse_csv_ids(parts[2], "invalid mapped iteration ID")?;
                     let depth = if let Some(id) = parts[3].strip_prefix("value:") {
-                        IterationDepth::Value(id.parse().map_err(|_| "invalid depth parameter")?)
+                        IterationDepth::Value(parse_val(id, "invalid depth parameter")?)
                     } else {
-                        IterationDepth::Fixed(
-                            parts[3]
-                                .parse()
-                                .map_err(|_| "invalid mapped iteration depth")?,
-                        )
+                        IterationDepth::Fixed(parse_val(parts[3], "invalid mapped iteration depth")?)
                     };
                     let id = if let Some(bindings) = parts.get(4) {
                         document.add_mapped_point_iteration_with_bindings(
                             &seeds,
                             &branches,
                             &carried,
-                            &ids(bindings)?,
+                            &parse_csv_ids(bindings, "invalid mapped iteration ID")?,
                             depth,
                         )?
                     } else {
@@ -1427,21 +1250,14 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: iterate_mapped -> object {id}", index + 1);
                 }
                 "iterate_polygon_branch" | "iterate_polygon_branch_live" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() < 5 {
+                    let ids = parse_ids(rest, "invalid branch iteration ID or depth")?;
+                    if ids.len() < 5 {
                         return Err("expected SEED FIRST_IMAGE SECOND_IMAGE POLYGON DEPTH_OR_PARAMETER [SEGMENT_IDS...]".into());
                     }
-                    let ids = parts
-                        .iter()
-                        .map(|p| {
-                            p.parse::<usize>()
-                                .map_err(|_| "invalid branch iteration ID or depth")
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
                     let depth = if command == "iterate_polygon_branch_live" {
-                        sketchpad_rs::document::IterationDepth::Value(ids[4])
+                        IterationDepth::Value(ids[4])
                     } else {
-                        sketchpad_rs::document::IterationDepth::Fixed(
+                        IterationDepth::Fixed(
                             u32::try_from(ids[4]).map_err(|_| "invalid depth")?,
                         )
                     };
@@ -1456,59 +1272,13 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "rotate_value" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|p| p.parse::<usize>().map_err(|_| "invalid rotation ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let [source, center, angle] = ids.as_slice() else {
-                        return Err("expected SOURCE CENTER ANGLE_VALUE".into());
-                    };
-                    let id = document.add_calculated_angle_rotation(*source, *center, *angle)?;
+                    let [source, center, angle] = parse_n_ids(
+                        rest,
+                        "expected SOURCE CENTER ANGLE_VALUE",
+                        "invalid rotation ID",
+                    )?;
+                    let id = document.add_calculated_angle_rotation(source, center, angle)?;
                     println!("line {}: rotate_value -> object {id}", index + 1);
-                }
-                "iterate_point_live" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    let [seed, image, depth] = parts.as_slice() else {
-                        return Err("expected SEED IMAGE DEPTH_VALUE".into());
-                    };
-                    let id = document.add_point_iteration(
-                        seed.parse().map_err(|_| "invalid seed")?,
-                        image.parse().map_err(|_| "invalid image")?,
-                        IterationDepth::Value(depth.parse().map_err(|_| "invalid depth")?),
-                    )?;
-                    println!("line {}: iterate_point_live -> object {id}", index + 1);
-                }
-                "iterate_segment_live" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|p| p.parse::<usize>().map_err(|_| "invalid iteration ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let [seed, image, segment, depth] = ids.as_slice() else {
-                        return Err("expected SEED IMAGE SEGMENT DEPTH_VALUE".into());
-                    };
-                    let id = document.add_segment_iteration(
-                        *seed,
-                        *image,
-                        *segment,
-                        IterationDepth::Value(*depth),
-                    )?;
-                    println!("line {}: iterate_segment_live -> object {id}", index + 1);
-                }
-                "iterate_circle_live" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|p| p.parse::<usize>().map_err(|_| "invalid iteration ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let [seed, image, circle, depth] = ids.as_slice() else {
-                        return Err("expected SEED IMAGE SEGMENT DEPTH_VALUE".into());
-                    };
-                    let id = document.add_circle_iteration(
-                        *seed,
-                        *image,
-                        *circle,
-                        IterationDepth::Value(*depth),
-                    )?;
-                    println!("line {}: iterate_circle_live -> object {id}", index + 1);
                 }
                 "iterate_numeric" | "iterate_numeric_live" => {
                     let parts = rest.split_whitespace().collect::<Vec<_>>();
@@ -1519,220 +1289,105 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                                 .into(),
                         );
                     };
-                    let parse = |text: &str| {
-                        text.parse::<usize>()
-                            .map_err(|_| "Invalid iteration parent ID")
-                    };
                     let depth = if command == "iterate_numeric_live" {
-                        IterationDepth::Value(parse(depth)?)
+                        IterationDepth::Value(parse_val(depth, "Invalid iteration parent ID")?)
                     } else {
-                        IterationDepth::Fixed(depth.parse().map_err(|_| "Invalid iteration depth")?)
+                        IterationDepth::Fixed(parse_val(depth, "Invalid iteration depth")?)
                     };
                     let id = document.add_point_parameter_iteration(
-                        parse(seed)?,
-                        parse(parameter)?,
-                        parse(image)?,
-                        parse(calculation)?,
-                        parse(label)?,
+                        parse_val(seed, "Invalid iteration parent ID")?,
+                        parse_val(parameter, "Invalid iteration parent ID")?,
+                        parse_val(image, "Invalid iteration parent ID")?,
+                        parse_val(calculation, "Invalid iteration parent ID")?,
+                        parse_val(label, "Invalid iteration parent ID")?,
                         depth,
                     )?;
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "iterate_ray" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    let [seed, image, ray, parameter] = parts.as_slice() else {
-                        return Err(
-                            "expected seed ID, first-image ID, ray ID, and scalar depth value ID"
-                                .into(),
-                        );
-                    };
-                    let seed = seed.parse().map_err(|_| "invalid seed ID")?;
-                    let image = image.parse().map_err(|_| "invalid first-image ID")?;
-                    let ray = ray.parse().map_err(|_| "invalid ray ID")?;
-                    let parameter = parameter
-                        .parse()
-                        .map_err(|_| "invalid depth parameter ID")?;
+                    let [seed, image, ray, parameter] = parse_n_ids(
+                        rest,
+                        "expected seed ID, first-image ID, ray ID, and scalar depth value ID",
+                        "invalid ray iteration ID",
+                    )?;
                     let id = document.add_ray_iteration(seed, image, ray, parameter)?;
                     println!("line {}: iterate_ray -> object {id}", index + 1);
                 }
-                "translate_vector" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected source, vector start, and vector end IDs".into());
-                    }
-                    let ids = parts
-                        .iter()
-                        .map(|part| part.parse::<usize>().map_err(|_| "invalid point ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let kind = if matches!(
-                        document
-                            .objects()
-                            .get(ids[0].saturating_sub(1))
-                            .map(|o| &o.kind),
-                        Some(kind) if kind.is_polygon()
-                    ) {
-                        Kind::VectorTranslatedPolygon(ids[0], ids[1], ids[2])
-                    } else {
-                        Kind::VectorTranslatedPoint(ids[0], ids[1], ids[2])
-                    };
-                    let id = document.add(kind);
-                    println!("line {}: translate_vector -> object {id}", index + 1);
-                }
-                "translate_polygon" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected polygon ID, angle, and distance in centimeters".into()
-                        );
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid polygon ID")?;
-                    let angle = parts[1].parse().map_err(|_| "invalid angle")?;
-                    let distance = parts[2].parse().map_err(|_| "invalid distance")?;
-                    let id = document.add(Kind::PolarTranslatedPolygon(
-                        source,
-                        angle,
-                        37.79527559055118,
-                        distance,
-                    ));
-                    println!("line {}: translate_polygon -> object {id}", index + 1);
-                }
-                "translate_polygon_rectangular" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected polygon ID, horizontal and vertical centimeters".into()
-                        );
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid polygon ID")?;
-                    let horizontal = parts[1]
-                        .parse()
-                        .map_err(|_| "invalid horizontal distance")?;
-                    let vertical = parts[2].parse().map_err(|_| "invalid vertical distance")?;
-                    let id = document.add(Kind::FixedRectangularTranslatedPolygon(
-                        source,
-                        37.79527559055118,
-                        horizontal,
-                        37.79527559055118,
-                        vertical,
-                    ));
-                    println!(
-                        "line {}: translate_polygon_rectangular -> object {id}",
-                        index + 1
-                    );
-                }
-                "translate_segment" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected segment ID, angle, and distance in centimeters".into()
-                        );
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid segment ID")?;
-                    let angle = parts[1].parse().map_err(|_| "invalid angle")?;
-                    let distance = parts[2].parse().map_err(|_| "invalid distance")?;
-                    let id = document.add(Kind::PolarTranslatedSegment(
-                        source,
-                        angle,
-                        37.79527559055118,
-                        distance,
-                    ));
-                    println!("line {}: translate_segment -> object {id}", index + 1);
-                }
-                "translate_circle" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err("expected circle ID, angle, and distance in centimeters".into());
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid circle ID")?;
-                    let angle = parts[1].parse().map_err(|_| "invalid angle")?;
-                    let distance = parts[2].parse().map_err(|_| "invalid distance")?;
-                    let id = document.add(Kind::PolarTranslatedCircle(
-                        source,
-                        angle,
-                        37.79527559055118,
-                        distance,
-                    ));
-                    println!("line {}: translate_circle -> object {id}", index + 1);
-                }
-                "translate_circle_rectangular" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected circle ID, horizontal centimeters, and vertical centimeters"
-                                .into(),
-                        );
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid circle ID")?;
-                    let horizontal = parts[1]
-                        .parse()
-                        .map_err(|_| "invalid horizontal distance")?;
-                    let vertical = parts[2].parse().map_err(|_| "invalid vertical distance")?;
-                    let id = document.add(Kind::FixedRectangularTranslatedCircle(
-                        source,
-                        37.79527559055118,
-                        horizontal,
-                        37.79527559055118,
-                        vertical,
-                    ));
-                    println!(
-                        "line {}: translate_circle_rectangular -> object {id}",
-                        index + 1
-                    );
-                }
-                "translate_segment_vector" | "translate_circle_vector" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err("expected source ID, vector start ID, and vector end ID".into());
-                    }
-                    let source: usize = parts[0].parse().map_err(|_| "invalid source ID")?;
-                    let start = parts[1].parse().map_err(|_| "invalid vector start ID")?;
-                    let end = parts[2].parse().map_err(|_| "invalid vector end ID")?;
-                    let kind = if command == "translate_segment_vector" {
-                        Kind::VectorTranslatedSegment(source, start, end)
-                    } else {
-                        Kind::VectorTranslatedCircle(source, start, end)
+                "translate_vector" | "translate_segment_vector" | "translate_circle_vector" => {
+                    let [source, start, end] = parse_n_ids(
+                        rest,
+                        "expected source ID, vector start ID, and vector end ID",
+                        "invalid object ID",
+                    )?;
+                    let kind = match command {
+                        "translate_segment_vector" => {
+                            Kind::VectorTranslatedSegment(source, start, end)
+                        }
+                        "translate_circle_vector" => {
+                            Kind::VectorTranslatedCircle(source, start, end)
+                        }
+                        _ if kind_at(&document, source).is_some_and(Kind::is_polygon) => {
+                            Kind::VectorTranslatedPolygon(source, start, end)
+                        }
+                        _ => Kind::VectorTranslatedPoint(source, start, end),
                     };
                     let id = document.add(kind);
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
-                "translate_segment_rectangular" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected segment ID, horizontal centimeters, and vertical centimeters"
-                                .into(),
-                        );
-                    }
-                    let source = parts[0].parse().map_err(|_| "invalid segment ID")?;
-                    let horizontal = parts[1]
-                        .parse()
-                        .map_err(|_| "invalid horizontal distance")?;
-                    let vertical = parts[2].parse().map_err(|_| "invalid vertical distance")?;
-                    let id = document.add(Kind::FixedRectangularTranslatedSegment(
-                        source,
-                        37.79527559055118,
-                        horizontal,
-                        37.79527559055118,
-                        vertical,
-                    ));
-                    println!(
-                        "line {}: translate_segment_rectangular -> object {id}",
-                        index + 1
-                    );
+                "translate" | "translate_segment" | "translate_circle" | "translate_polygon" => {
+                    let (source, angle, distance) = parse_id_f64_f64(
+                        rest,
+                        "expected source ID, angle in degrees, distance in centimeters",
+                    )?;
+                    let kind = match command {
+                        "translate_segment" => {
+                            Kind::PolarTranslatedSegment(source, angle, PX_PER_CM, distance)
+                        }
+                        "translate_circle" => {
+                            Kind::PolarTranslatedCircle(source, angle, PX_PER_CM, distance)
+                        }
+                        "translate_polygon" => {
+                            Kind::PolarTranslatedPolygon(source, angle, PX_PER_CM, distance)
+                        }
+                        _ => Kind::PolarTranslatedPoint(source, angle, PX_PER_CM, distance),
+                    };
+                    let id = document.add(kind);
+                    println!("line {}: {command} -> object {id}", index + 1);
+                }
+                "translate_rectangular_fixed"
+                | "translate_segment_rectangular"
+                | "translate_circle_rectangular"
+                | "translate_polygon_rectangular" => {
+                    let (source, horizontal, vertical) = parse_id_f64_f64(
+                        rest,
+                        "expected source ID, horizontal centimeters, and vertical centimeters",
+                    )?;
+                    let kind = match command {
+                        "translate_segment_rectangular" => Kind::FixedRectangularTranslatedSegment(
+                            source, PX_PER_CM, horizontal, PX_PER_CM, vertical,
+                        ),
+                        "translate_circle_rectangular" => Kind::FixedRectangularTranslatedCircle(
+                            source, PX_PER_CM, horizontal, PX_PER_CM, vertical,
+                        ),
+                        "translate_polygon_rectangular" => Kind::FixedRectangularTranslatedPolygon(
+                            source, PX_PER_CM, horizontal, PX_PER_CM, vertical,
+                        ),
+                        _ => Kind::FixedRectangularTranslatedPoint(
+                            source, PX_PER_CM, horizontal, PX_PER_CM, vertical,
+                        ),
+                    };
+                    let id = document.add(kind);
+                    println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "translate_marked_distance" => {
                     let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
+                    let [source, distance, angle] = parts.as_slice() else {
                         return Err("expected source ID, distance value ID, and angle".into());
-                    }
-                    let source: usize = parts[0].parse().map_err(|_| "invalid source ID")?;
-                    let distance = parts[1].parse().map_err(|_| "invalid distance ID")?;
-                    let angle = parts[2].parse().map_err(|_| "invalid angle")?;
-                    let kind = match document
-                        .objects()
-                        .get(source.saturating_sub(1))
-                        .map(|object| &object.kind)
-                    {
+                    };
+                    let source = parse_val(source, "invalid source ID")?;
+                    let distance = parse_val(distance, "invalid distance ID")?;
+                    let angle = parse_val(angle, "invalid angle")?;
+                    let kind = match kind_at(&document, source) {
                         Some(Kind::Segment(_, _)) => {
                             Kind::MarkedDistanceTranslatedSegment(source, distance, angle)
                         }
@@ -1750,55 +1405,23 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                         index + 1
                     );
                 }
-                "translate_rectangular_fixed" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err("expected source point ID, horizontal centimeters, and vertical centimeters".into());
-                    }
-                    let source: usize = parts[0].parse().map_err(|_| "invalid source ID")?;
-                    let horizontal = parts[1]
-                        .parse()
-                        .map_err(|_| "invalid horizontal distance")?;
-                    let vertical = parts[2].parse().map_err(|_| "invalid vertical distance")?;
-                    let id = document.add(Kind::FixedRectangularTranslatedPoint(
-                        source,
-                        37.79527559055118,
-                        horizontal,
-                        37.79527559055118,
-                        vertical,
-                    ));
-                    println!(
-                        "line {}: translate_rectangular_fixed -> object {id}",
-                        index + 1
-                    );
-                }
                 "translate_rectangular_marked" => {
-                    let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 3 {
-                        return Err(
-                            "expected source, horizontal distance, and vertical distance IDs"
-                                .into(),
-                        );
-                    }
-                    let ids = parts
-                        .iter()
-                        .map(|part| part.parse::<usize>().map_err(|_| "invalid object ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let kind = match document
-                        .objects()
-                        .get(ids[0].saturating_sub(1))
-                        .map(|o| &o.kind)
-                    {
+                    let [source, horizontal, vertical] = parse_n_ids(
+                        rest,
+                        "expected source, horizontal distance, and vertical distance IDs",
+                        "invalid object ID",
+                    )?;
+                    let kind = match kind_at(&document, source) {
                         Some(Kind::Segment(_, _)) => {
-                            Kind::RectangularMarkedTranslatedSegment(ids[0], ids[1], ids[2])
+                            Kind::RectangularMarkedTranslatedSegment(source, horizontal, vertical)
                         }
                         Some(Kind::Circle(_, _) | Kind::CircleBySegment(_, _)) => {
-                            Kind::RectangularMarkedTranslatedCircle(ids[0], ids[1], ids[2])
+                            Kind::RectangularMarkedTranslatedCircle(source, horizontal, vertical)
                         }
                         Some(Kind::Polygon(_)) => {
-                            Kind::RectangularMarkedTranslatedPolygon(ids[0], ids[1], ids[2])
+                            Kind::RectangularMarkedTranslatedPolygon(source, horizontal, vertical)
                         }
-                        _ => Kind::RectangularMarkedTranslatedPoint(ids[0], ids[1], ids[2]),
+                        _ => Kind::RectangularMarkedTranslatedPoint(source, horizontal, vertical),
                     };
                     let id = document.add(kind);
                     println!(
@@ -1808,22 +1431,18 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                 }
                 "translate_rectangular_mixed" => {
                     let parts = rest.split_whitespace().collect::<Vec<_>>();
-                    if parts.len() != 4 {
+                    let [source, distance, fixed_cm, axis] = parts.as_slice() else {
                         return Err("expected source ID, marked distance ID, fixed centimeters, and horizontal_fixed|vertical_fixed".into());
-                    }
-                    let source: usize = parts[0].parse().map_err(|_| "invalid source ID")?;
-                    let distance = parts[1].parse().map_err(|_| "invalid distance ID")?;
-                    let fixed_cm = parts[2].parse().map_err(|_| "invalid fixed distance")?;
-                    let fixed_horizontal = match parts[3] {
+                    };
+                    let source = parse_val(source, "invalid source ID")?;
+                    let distance = parse_val(distance, "invalid distance ID")?;
+                    let fixed_cm = parse_val(fixed_cm, "invalid fixed distance")?;
+                    let fixed_horizontal = match *axis {
                         "horizontal_fixed" => true,
                         "vertical_fixed" => false,
                         _ => return Err("expected horizontal_fixed or vertical_fixed".into()),
                     };
-                    let kind = match document
-                        .objects()
-                        .get(source.saturating_sub(1))
-                        .map(|o| &o.kind)
-                    {
+                    let kind = match kind_at(&document, source) {
                         Some(Kind::Segment(_, _)) => Kind::MixedRectangularTranslatedSegment(
                             source,
                             distance,
@@ -1859,110 +1478,76 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                 }
                 "dilate" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
+                    let [source, center, factor] = parts.as_slice() else {
                         return Err("expected source ID, center point ID, and ratio".into());
-                    }
-                    let source: usize = parts[0].parse().map_err(|_| "invalid source ID")?;
-                    let center = parts[1].parse().map_err(|_| "invalid center ID")?;
-                    let factor = parts[2].parse().map_err(|_| "invalid ratio")?;
-                    let kind = if matches!(
-                        document
-                            .objects()
-                            .get(source.saturating_sub(1))
-                            .map(|o| &o.kind),
-                        Some(Kind::Segment(_, _))
-                    ) {
-                        Kind::ScaledSegment(source, center, factor)
-                    } else if matches!(document.objects().get(source.saturating_sub(1)).map(|o| &o.kind), Some(kind) if kind.fixed_transform_straight_mode() == Some(sketchpad_rs::document::LineMode::Ray))
-                    {
-                        Kind::ScaledRay(source, center, factor)
-                    } else if matches!(document.objects().get(source.saturating_sub(1)).map(|o| &o.kind), Some(kind) if kind.fixed_transform_straight_mode() == Some(sketchpad_rs::document::LineMode::Line))
-                    {
-                        Kind::ScaledLine(source, center, factor)
-                    } else if document.circle_points(source).is_some() {
-                        Kind::ScaledCircle(source, center, factor)
-                    } else if matches!(
-                        document
-                            .objects()
-                            .get(source.saturating_sub(1))
-                            .map(|o| &o.kind),
-                        Some(Kind::Polygon(_))
-                    ) {
-                        Kind::ScaledPolygon(source, center, factor)
-                    } else {
-                        Kind::ScaledPoint(source, center, factor)
+                    };
+                    let source = parse_val(source, "invalid source ID")?;
+                    let center = parse_val(center, "invalid center ID")?;
+                    let factor = parse_val(factor, "invalid ratio")?;
+                    let kind = match kind_at(&document, source) {
+                        Some(Kind::Segment(_, _)) => Kind::ScaledSegment(source, center, factor),
+                        Some(kind) if kind.fixed_transform_straight_mode() == Some(LineMode::Ray) => {
+                            Kind::ScaledRay(source, center, factor)
+                        }
+                        Some(kind)
+                            if kind.fixed_transform_straight_mode() == Some(LineMode::Line) =>
+                        {
+                            Kind::ScaledLine(source, center, factor)
+                        }
+                        _ if document.circle_points(source).is_some() => {
+                            Kind::ScaledCircle(source, center, factor)
+                        }
+                        Some(Kind::Polygon(_)) => Kind::ScaledPolygon(source, center, factor),
+                        _ => Kind::ScaledPoint(source, center, factor),
                     };
                     let id = document.add(kind);
                     println!("line {}: dilate -> object {id}", index + 1);
                 }
                 "dilate_value" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|p| p.parse::<usize>().map_err(|_| "invalid dilation ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let [source, center, ratio] = ids.as_slice() else {
-                        return Err("expected SOURCE CENTER RATIO_VALUE".into());
-                    };
-                    let id = document.add_calculated_ratio_dilation(*source, *center, *ratio)?;
+                    let [source, center, ratio] = parse_n_ids(
+                        rest,
+                        "expected SOURCE CENTER RATIO_VALUE",
+                        "invalid dilation ID",
+                    )?;
+                    let id = document.add_calculated_ratio_dilation(source, center, ratio)?;
                     println!("line {}: dilate_value -> object {id}", index + 1);
                 }
                 "dilate_marked_ratio" => {
-                    let ids = rest
-                        .split_whitespace()
-                        .map(|part| part.parse::<usize>().map_err(|_| "invalid point ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if ids.len() != 5 {
-                        return Err(
-                            "expected source, center, ratio origin, base, and target IDs".into(),
-                        );
-                    }
-                    let kind = if matches!(
-                        document
-                            .objects()
-                            .get(ids[0].saturating_sub(1))
-                            .map(|o| &o.kind),
-                        Some(Kind::Segment(_, _))
-                    ) {
-                        Kind::RatioScaledSegment(ids[0], ids[1], ids[2], ids[3], ids[4])
-                    } else if document.circle_points(ids[0]).is_some() {
-                        Kind::RatioScaledCircle(ids[0], ids[1], ids[2], ids[3], ids[4])
-                    } else if matches!(
-                        document
-                            .objects()
-                            .get(ids[0].saturating_sub(1))
-                            .map(|o| &o.kind),
-                        Some(Kind::Polygon(_))
-                    ) {
-                        Kind::RatioScaledPolygon(ids[0], ids[1], ids[2], ids[3], ids[4])
-                    } else {
-                        Kind::RatioScaledPoint(ids[0], ids[1], ids[2], ids[3], ids[4])
+                    let [source, center, origin, base, target] = parse_n_ids(
+                        rest,
+                        "expected source, center, ratio origin, base, and target IDs",
+                        "invalid point ID",
+                    )?;
+                    let kind = match kind_at(&document, source) {
+                        Some(Kind::Segment(_, _)) => {
+                            Kind::RatioScaledSegment(source, center, origin, base, target)
+                        }
+                        _ if document.circle_points(source).is_some() => {
+                            Kind::RatioScaledCircle(source, center, origin, base, target)
+                        }
+                        Some(Kind::Polygon(_)) => {
+                            Kind::RatioScaledPolygon(source, center, origin, base, target)
+                        }
+                        _ => Kind::RatioScaledPoint(source, center, origin, base, target),
                     };
                     let id = document.add(kind);
                     println!("line {}: dilate_marked_ratio -> object {id}", index + 1);
                 }
                 "rotate" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
+                    let [source, center, angle] = parts.as_slice() else {
                         return Err("expected source object ID, center point ID, and angle".into());
-                    }
-                    let source: usize = parts[0].parse().map_err(|_| "invalid source ID")?;
-                    let center = parts[1].parse().map_err(|_| "invalid center ID")?;
-                    let angle = parts[2].parse().map_err(|_| "invalid angle")?;
-                    let kind = match document
-                        .objects()
-                        .get(source.saturating_sub(1))
-                        .map(|o| &o.kind)
-                    {
+                    };
+                    let source = parse_val(source, "invalid source ID")?;
+                    let center = parse_val(center, "invalid center ID")?;
+                    let angle = parse_val(angle, "invalid angle")?;
+                    let kind = match kind_at(&document, source) {
                         Some(Kind::Segment(_, _)) => Kind::RotatedSegment(source, center, angle),
-                        Some(kind)
-                            if kind.fixed_transform_straight_mode()
-                                == Some(sketchpad_rs::document::LineMode::Ray) =>
-                        {
+                        Some(kind) if kind.fixed_transform_straight_mode() == Some(LineMode::Ray) => {
                             Kind::RotatedRay(source, center, angle)
                         }
                         Some(kind)
-                            if kind.fixed_transform_straight_mode()
-                                == Some(sketchpad_rs::document::LineMode::Line) =>
+                            if kind.fixed_transform_straight_mode() == Some(LineMode::Line) =>
                         {
                             Kind::RotatedLine(source, center, angle)
                         }
@@ -1976,34 +1561,22 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: rotate -> object {id}", index + 1);
                 }
                 "rotate_marked_angle" => {
-                    let parts = rest
-                        .split_whitespace()
-                        .map(|part| part.parse::<usize>().map_err(|_| "invalid point ID"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if parts.len() != 5 {
-                        return Err(
-                            "expected source, center, angle start, vertex, and angle end IDs"
-                                .into(),
-                        );
-                    }
-                    let source: usize = parts[0];
-                    let kind = match document
-                        .objects()
-                        .get(source.saturating_sub(1))
-                        .map(|o| &o.kind)
-                    {
-                        Some(Kind::Segment(_, _)) => Kind::AngleRotatedSegment(
-                            source, parts[1], parts[2], parts[3], parts[4],
-                        ),
+                    let [source, center, start, vertex, end] = parse_n_ids(
+                        rest,
+                        "expected source, center, angle start, vertex, and angle end IDs",
+                        "invalid point ID",
+                    )?;
+                    let kind = match kind_at(&document, source) {
+                        Some(Kind::Segment(_, _)) => {
+                            Kind::AngleRotatedSegment(source, center, start, vertex, end)
+                        }
                         Some(Kind::Circle(_, _) | Kind::CircleBySegment(_, _)) => {
-                            Kind::AngleRotatedCircle(source, parts[1], parts[2], parts[3], parts[4])
+                            Kind::AngleRotatedCircle(source, center, start, vertex, end)
                         }
-                        Some(Kind::Polygon(_)) => Kind::AngleRotatedPolygon(
-                            source, parts[1], parts[2], parts[3], parts[4],
-                        ),
-                        _ => {
-                            Kind::AngleRotatedPoint(source, parts[1], parts[2], parts[3], parts[4])
+                        Some(Kind::Polygon(_)) => {
+                            Kind::AngleRotatedPolygon(source, center, start, vertex, end)
                         }
+                        _ => Kind::AngleRotatedPoint(source, center, start, vertex, end),
                     };
                     let id = document.add(kind);
                     println!("line {}: rotate_marked_angle -> object {id}", index + 1);
@@ -2031,23 +1604,12 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                         "intersection" => Kind::Intersection(a, b),
                         "boundary_intersection" => Kind::BoundaryIntersection(a, b),
                         "perpendicular" => Kind::Perpendicular(a, b),
-                        "reflect" => {
-                            if matches!(
-                                document.objects().get(a.saturating_sub(1)).map(|o| &o.kind),
-                                Some(Kind::Polygon(_))
-                            ) {
-                                Kind::ReflectedPolygon(a, b)
-                            } else if matches!(
-                                document.objects().get(a.saturating_sub(1)).map(|o| &o.kind),
-                                Some(Kind::Segment(_, _))
-                            ) {
-                                Kind::ReflectedSegment(a, b)
-                            } else if document.circle_points(a).is_some() {
-                                Kind::ReflectedCircle(a, b)
-                            } else {
-                                Kind::ReflectedPoint(a, b)
-                            }
-                        }
+                        "reflect" => match kind_at(&document, a) {
+                            Some(Kind::Polygon(_)) => Kind::ReflectedPolygon(a, b),
+                            Some(Kind::Segment(_, _)) => Kind::ReflectedSegment(a, b),
+                            _ if document.circle_points(a).is_some() => Kind::ReflectedCircle(a, b),
+                            _ => Kind::ReflectedPoint(a, b),
+                        },
                         _ => unreachable!(),
                     };
                     let id = document.add(kind);
@@ -2059,13 +1621,11 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: locus -> object {id}", index + 1);
                 }
                 "bisector" | "arc3" | "arc_on_circle" | "arc_center" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected start, vertex, and end point IDs".into());
-                    }
-                    let start = parts[0].parse().map_err(|_| "invalid start point ID")?;
-                    let vertex = parts[1].parse().map_err(|_| "invalid vertex point ID")?;
-                    let end = parts[2].parse().map_err(|_| "invalid end point ID")?;
+                    let [start, vertex, end] = parse_n_ids(
+                        rest,
+                        "expected start, vertex, and end point IDs",
+                        "invalid point ID",
+                    )?;
                     let kind = match command {
                         "bisector" => Kind::Bisector(start, vertex, end),
                         "arc3" => Kind::ThreePointArc(start, vertex, end),
@@ -2076,14 +1636,11 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "line_circle_intersection" | "circle_circle_intersection" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected two object IDs and root 0 or 1".into());
-                    }
-                    let a = parts[0].parse().map_err(|_| "invalid first object ID")?;
-                    let b = parts[1].parse().map_err(|_| "invalid second object ID")?;
-                    let variant: usize =
-                        parts[2].parse().map_err(|_| "invalid intersection root")?;
+                    let [a, b, variant] = parse_n_ids(
+                        rest,
+                        "expected two object IDs and root 0 or 1",
+                        "invalid object ID or root",
+                    )?;
                     if variant > 1 {
                         return Err("intersection root must be 0 or 1".into());
                     }
@@ -2096,18 +1653,9 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     println!("line {}: {command} -> object {id}", index + 1);
                 }
                 "move" => {
-                    let parts: Vec<_> = rest.split_whitespace().collect();
-                    if parts.len() != 3 {
-                        return Err("expected object ID, x, y".into());
-                    }
-                    let id: usize = parts[0].parse().map_err(|_| "invalid object ID")?;
-                    let x = parts[1].parse().map_err(|_| "invalid x coordinate")?;
-                    let y = parts[2].parse().map_err(|_| "invalid y coordinate")?;
+                    let (id, x, y) = parse_id_f64_f64(rest, "expected object ID, x, y")?;
                     if !matches!(
-                        document
-                            .objects()
-                            .get(id.saturating_sub(1))
-                            .map(|o| &o.kind),
+                        kind_at(&document, id),
                         Some(
                             Kind::Free(_)
                                 | Kind::GraphVerticalUnit(_, _)
@@ -2128,12 +1676,11 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     }
                 }
                 "hide" => {
-                    let id: usize = rest.parse().map_err(|_| "invalid object ID")?;
-                    if document.objects().get(id.saturating_sub(1)).is_none() {
+                    let id = parse_val(rest, "invalid object ID")?;
+                    if kind_at(&document, id).is_none() {
                         return Err("unknown object ID".into());
                     }
-                    document.selected.clear();
-                    document.selected.insert(id);
+                    select_single(&mut document, id);
                     document.set_selected_visibility(false);
                 }
                 "point_style" | "line_width" | "line_pattern" | "color" => {
@@ -2141,12 +1688,11 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let [id, value] = parts.as_slice() else {
                         return Err("expected object ID and style value".into());
                     };
-                    let id: usize = id.parse().map_err(|_| "invalid object ID")?;
-                    if document.objects().get(id.saturating_sub(1)).is_none() {
+                    let id = parse_val(id, "invalid object ID")?;
+                    if kind_at(&document, id).is_none() {
                         return Err("unknown object ID".into());
                     }
-                    document.selected.clear();
-                    document.selected.insert(id);
+                    select_single(&mut document, id);
                     let changed = match command {
                         "point_style" => document.set_selected_point_style(match *value {
                             "dot" => PointStyle::Dot,
@@ -2196,21 +1742,12 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     }
                 }
                 "clear" => {
-                    let ids: Result<Vec<usize>, _> = rest
-                        .split_whitespace()
-                        .map(|part| part.parse().map_err(|_| "invalid object ID"))
-                        .collect();
-                    let ids = ids?;
-                    document.selected = ids.into_iter().collect();
+                    document.selected = parse_ids(rest, "invalid object ID")?.into_iter().collect();
                     let removed = document.clear_selected()?;
                     println!("line {}: clear -> {} object(s)", index + 1, removed.len());
                 }
                 "copy" | "cut" => {
-                    let ids: Result<Vec<usize>, _> = rest
-                        .split_whitespace()
-                        .map(|part| part.parse().map_err(|_| "invalid object ID"))
-                        .collect();
-                    document.selected = ids?.into_iter().collect();
+                    document.selected = parse_ids(rest, "invalid object ID")?.into_iter().collect();
                     let copied = document.copy_selected()?;
                     println!(
                         "line {}: {command} -> {} object(s)",
