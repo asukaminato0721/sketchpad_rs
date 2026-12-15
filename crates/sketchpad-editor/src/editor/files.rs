@@ -1,7 +1,8 @@
 use super::i18n::tr;
 use super::{Editor, OutputAction, PageSetup, PaperSize, PendingAction};
 use crate::render::{
-    Viewport, append_svg_overlay, svg_page_on_paper, svg_page_with_button_offset,
+    Viewport, append_svg_overlay, html_page_from_svg, svg_page_on_paper,
+    svg_page_with_button_offset,
 };
 use sketchpad_engine::document::Document;
 use std::io::Write;
@@ -412,7 +413,43 @@ impl Editor {
             }
         }
     }
+    pub(super) fn page_html(&self, viewport: &Viewport) -> Result<String, String> {
+        let svg = svg_page_with_button_offset(&self.doc, viewport, self.button_offset(viewport))
+            .map(|svg| {
+                append_svg_overlay(svg, &self.ink.svg_overlay(viewport, self.doc.active_page))
+            })?;
+        let title = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or(self.untitled_name);
+        Ok(html_page_from_svg(&svg, title))
+    }
+
     pub(super) fn output_page(&mut self, viewport: &Viewport, action: OutputAction) {
+        if matches!(action, OutputAction::Html) {
+            let html = match self.page_html(viewport) {
+                Ok(html) => html,
+                Err(error) => {
+                    self.status = format!("Output refused: {error}");
+                    return;
+                }
+            };
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("HTML web page", &["html", "htm"])
+                .set_file_name("Sketch.html")
+                .save_file()
+            else {
+                return;
+            };
+            match std::fs::write(&path, html) {
+                Ok(()) => self.status = format!("Exported {}", path.display()),
+                Err(error) => self.status = format!("Export failed: {error}"),
+            }
+            return;
+        }
         let svg = match if matches!(action, OutputAction::Svg) {
             svg_page_with_button_offset(&self.doc, viewport, self.button_offset(viewport)).map(
                 |svg| {
@@ -539,5 +576,29 @@ mod pdf_tests {
         let pdf = pdf_from_svg("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><circle cx=\"10\" cy=\"10\" r=\"5\"/></svg>").unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.len() > 100);
+    }
+
+    #[test]
+    fn exports_standalone_interactive_html_with_escaped_title() {
+        let mut doc = Document::new();
+        let a = doc.add(sketchpad_engine::document::Kind::Free(
+            sketchpad_engine::document::Point { x: 200., y: 200. },
+        ));
+        let b = doc.add(sketchpad_engine::document::Kind::Free(
+            sketchpad_engine::document::Point { x: 400., y: 260. },
+        ));
+        doc.add(sketchpad_engine::document::Kind::Segment(a, b));
+        let mut editor = Editor::new(doc);
+        editor.untitled_name = "Sketch <A&B>";
+        let viewport = Viewport {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.)),
+            scale: 1.,
+            center: sketchpad_engine::document::Point { x: 400., y: 300. },
+        };
+        let html = editor.page_html(&viewport).unwrap();
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("<title>Sketch &lt;A&amp;B&gt;</title>"));
+        assert!(html.contains("<svg "));
+        assert!(html.contains("zoom-reset"));
     }
 }

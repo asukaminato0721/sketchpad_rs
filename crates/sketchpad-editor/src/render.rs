@@ -2080,6 +2080,61 @@ pub fn append_svg_overlay(mut svg: String, overlay: &str) -> String {
     }
     svg
 }
+
+/// Wrap an exported page SVG in a self-contained interactive HTML5 viewer
+/// with pan, wheel/button zoom, and fit-to-window reset.
+pub fn html_page_from_svg(svg: &str, title: &str) -> String {
+    let escaped_title = xml_text(title);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{escaped_title}</title>
+<style>
+  html,body{{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;background:#f3f4f6;color:#1f2937}}
+  header{{display:flex;align-items:center;gap:8px;padding:6px 12px;background:#fff;border-bottom:1px solid #d1d5db;box-shadow:0 1px 2px rgba(0,0,0,.04)}}
+  header h1{{margin:0 auto 0 0;font-size:14px;font-weight:600}}
+  header button{{padding:3px 10px;border:1px solid #cbd5e1;border-radius:4px;background:#f8fafc;cursor:pointer;font-size:13px}}
+  header button:hover{{background:#e2e8f0}}
+  #zoom-label{{min-width:48px;text-align:right;font-size:12px;color:#475569}}
+  #stage{{position:relative;width:100%;height:calc(100% - 39px);overflow:hidden;cursor:grab;display:flex;align-items:center;justify-content:center}}
+  #stage.dragging{{cursor:grabbing}}
+  #viewport{{transform-origin:center center;will-change:transform;box-shadow:0 2px 12px rgba(0,0,0,.08);background:#fff}}
+  #viewport svg{{display:block}}
+</style>
+</head>
+<body>
+<header>
+  <h1>{escaped_title}</h1>
+  <button id="zoom-out" type="button" title="Zoom out">−</button>
+  <span id="zoom-label">100%</span>
+  <button id="zoom-in" type="button" title="Zoom in">+</button>
+  <button id="zoom-reset" type="button">Reset</button>
+</header>
+<main id="stage"><div id="viewport">{svg}</div></main>
+<script>
+(()=>{{
+  const stage=document.getElementById('stage'),vp=document.getElementById('viewport'),label=document.getElementById('zoom-label');
+  let scale=1,tx=0,ty=0,drag=null;
+  const render=()=>{{vp.style.transform=`translate(${{tx}}px,${{ty}}px) scale(${{scale}})`;label.textContent=`${{Math.round(scale*100)}}%`;}};
+  const zoomBy=f=>{{scale=Math.min(12,Math.max(0.15,scale*f));render();}};
+  document.getElementById('zoom-in').onclick=()=>zoomBy(1.2);
+  document.getElementById('zoom-out').onclick=()=>zoomBy(1/1.2);
+  document.getElementById('zoom-reset').onclick=()=>{{scale=1;tx=0;ty=0;render();}};
+  stage.addEventListener('wheel',e=>{{e.preventDefault();zoomBy(e.deltaY<0?1.12:1/1.12);}},{{passive:false}});
+  stage.addEventListener('pointerdown',e=>{{drag={{x:e.clientX-tx,y:e.clientY-ty}};stage.classList.add('dragging');stage.setPointerCapture(e.pointerId);}});
+  stage.addEventListener('pointermove',e=>{{if(!drag)return;tx=e.clientX-drag.x;ty=e.clientY-drag.y;render();}});
+  const stop=()=>{{drag=null;stage.classList.remove('dragging');}};
+  stage.addEventListener('pointerup',stop);stage.addEventListener('pointercancel',stop);
+}})();
+</script>
+</body>
+</html>
+"#
+    )
+}
 pub fn polygon_triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
     let n = points.len();
     if n < 3 {

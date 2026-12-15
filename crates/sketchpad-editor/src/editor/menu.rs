@@ -81,6 +81,10 @@ impl Editor {
                         self.pending_output = Some(OutputAction::Svg);
                         ui.close();
                     }
+                    if ui.button(tr("Save as Web Page…")).clicked() {
+                        self.pending_output = Some(OutputAction::Html);
+                        ui.close();
+                    }
                     if ui.button(tr("Export PDF…")).clicked() {
                         self.pending_output = Some(OutputAction::Pdf);
                         ui.close();

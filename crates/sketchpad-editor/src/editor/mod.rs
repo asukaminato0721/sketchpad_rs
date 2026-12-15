@@ -114,6 +114,7 @@ enum PendingAction {
 #[derive(Clone, Copy)]
 enum OutputAction {
     Svg,
+    Html,
     Pdf,
     Print,
 }
