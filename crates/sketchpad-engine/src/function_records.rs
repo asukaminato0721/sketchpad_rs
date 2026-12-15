@@ -900,38 +900,10 @@ pub(crate) fn editable_plot_sample_count_supported(samples: u32) -> bool {
     (MIN_EDITABLE_PLOT_SAMPLES..=MAX_EDITABLE_PLOT_SAMPLES).contains(&samples)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Record {
-    kind: u32,
-    start: usize,
-    payload_start: usize,
-    end: usize,
-}
+use sketchpad_format::{Record, records, u32_at};
 
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn records(bytes: &[u8]) -> Result<Vec<Record>, String> {
-    if bytes.get(..4) != Some(b"GSP4") {
-        return Err("Expected a GSP4 document".into());
-    }
-    sketchpad_format::records_from(bytes, 4).map(|records| {
-        records
-            .into_iter()
-            .map(|record| Record {
-                kind: record.kind,
-                start: record.start,
-                end: record.end,
-                payload_start: record.data.start,
-            })
-            .collect()
-    })
-}
-
-fn payload(bytes: &[u8], record: Record) -> &[u8] {
-    let length = u32_at(bytes, record.start) as usize;
-    &bytes[record.payload_start..record.payload_start + length]
+fn payload<'a>(bytes: &'a [u8], record: impl std::borrow::Borrow<Record>) -> &'a [u8] {
+    record.borrow().payload(bytes)
 }
 
 pub fn decode_simple_expression(data: &[u8]) -> Result<SimpleFunction, String> {
@@ -1045,7 +1017,7 @@ fn group_expression_payload_start(group: &[u8]) -> Result<usize, String> {
         .iter()
         .filter(|record| matches!(record.kind, 0x07d2 | 0x07d3))
     {
-        let refs = payload(&file, *record);
+        let refs = payload(&file, record);
         if refs.len() < 4 || !(refs.len() - 4).is_multiple_of(4) {
             return Err("Invalid function group references".into());
         }
@@ -1059,9 +1031,9 @@ fn group_expression_payload_start(group: &[u8]) -> Result<usize, String> {
         .into_iter()
         .find(|record| record.kind == 0x0907)
         .ok_or("Function group has no expression")?;
-    let payload = payload(&file, record);
+    let payload = payload(&file, &record);
     decode_expression_with_sources(payload, source_count)?;
-    Ok(record.payload_start - 4)
+    Ok(record.data.start - 4)
 }
 
 pub fn group_expression_anchor(group: &[u8]) -> Result<(i16, i16), String> {
@@ -1084,10 +1056,10 @@ pub fn set_group_expression_anchor(group: &mut [u8], anchor: (i16, i16)) -> Resu
     else {
         return Ok(());
     };
-    if payload(&file, bounds).len() != 8 {
+    if payload(&file, &bounds).len() != 8 {
         return Err("Invalid function text bounds".into());
     }
-    let start = bounds.payload_start - 4;
+    let start = bounds.data.start - 4;
     for (index, shift) in [dx, dy, dx, dy].into_iter().enumerate() {
         let offset = start + 2 * index;
         let value = i16::from_le_bytes(group[offset..offset + 2].try_into().unwrap());
@@ -1105,8 +1077,8 @@ fn group_definition_label(group: &[u8]) -> Result<(usize, crate::text_records::L
         .into_iter()
         .find(|record| record.kind == 0x07d5)
         .ok_or("Function group has no name")?;
-    let label = crate::text_records::LabelAux::parse(payload(&file, record))?;
-    Ok((record.payload_start - 4, label))
+    let label = crate::text_records::LabelAux::parse(payload(&file, &record))?;
+    Ok((record.data.start - 4, label))
 }
 
 pub fn group_definition_name(group: &[u8]) -> Result<String, String> {
@@ -1133,12 +1105,12 @@ fn group_ranges(bytes: &[u8], records: &[Record]) -> Result<Vec<(usize, usize, u
     let mut open = None;
     for (index, record) in records.iter().enumerate() {
         if record.kind == 0x07d0 {
-            if open.is_some() || payload(bytes, *record).len() < 2 {
+            if open.is_some() || payload(bytes, record).len() < 2 {
                 return Err("Malformed object group".into());
             }
             open = Some((
                 index,
-                u16::from_le_bytes(payload(bytes, *record)[..2].try_into().unwrap()),
+                u16::from_le_bytes(payload(bytes, record)[..2].try_into().unwrap()),
             ));
         } else if record.kind == 0x07d7
             && let Some((start, code)) = open.take()
@@ -1167,7 +1139,7 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
             .iter()
             .find(|record| record.kind == 0x07d2)
             .ok_or("Function plot has no dependencies")?;
-        let refs = payload(bytes, *refs);
+        let refs = payload(bytes, refs);
         if refs.len() != 12 || u32_at(refs, 0) != 2 {
             return Err("Unsupported function plot dependencies".into());
         }
@@ -1186,7 +1158,7 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
             .iter()
             .find(|record| record.kind == 0x0907)
             .ok_or("Function definition has no expression")?;
-        let expression = decode_simple_expression(payload(bytes, *expression_record))?;
+        let expression = decode_simple_expression(payload(bytes, expression_record))?;
         let &(coordinates_start, _, coordinates_code) = groups
             .get(coordinate_system_id - 1)
             .ok_or("Missing coordinate system")?;
@@ -1197,7 +1169,7 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
             .iter()
             .find(|record| record.kind == 0x0902)
             .ok_or("Function plot has no range")?;
-        let descriptor = payload(bytes, *descriptor);
+        let descriptor = payload(bytes, descriptor);
         let mode = decode_function_plot_mode(descriptor)?;
         let x_min = f64::from_le_bytes(descriptor[0..8].try_into().unwrap());
         let x_max = f64::from_le_bytes(descriptor[8..16].try_into().unwrap());
@@ -1342,22 +1314,22 @@ pub fn encode_parametric_plot_group(
         .iter()
         .find(|record| record.kind == 0x07d2)
         .ok_or("Parametric template has no dependencies")?;
-    if payload(source, *refs).len() != 16 {
+    if payload(source, refs).len() != 16 {
         return Err("Invalid parametric template dependencies".into());
     }
     for (index, id) in [x_definition, y_definition, frame].into_iter().enumerate() {
         let id = u32::try_from(id).map_err(|_| "Too many objects")?;
-        let offset = refs.payload_start - start + 4 + index * 4;
+        let offset = refs.data.start - start + 4 + index * 4;
         group[offset..offset + 4].copy_from_slice(&id.to_le_bytes());
     }
     let range = rs[first + 1..last]
         .iter()
         .find(|record| record.kind == 0x0902)
         .ok_or("Parametric template has no range")?;
-    if payload(source, *range).len() != 40 {
+    if payload(source, range).len() != 40 {
         return Err("Invalid parametric template range".into());
     }
-    let offset = range.payload_start - start;
+    let offset = range.data.start - start;
     group[offset..offset + 8].copy_from_slice(&min.to_le_bytes());
     group[offset + 8..offset + 16].copy_from_slice(&max.to_le_bytes());
     group[offset + 16..offset + 20].copy_from_slice(&samples.to_le_bytes());
@@ -1380,7 +1352,7 @@ pub fn encode_definition_group(expression: &SimpleFunction) -> Result<Vec<u8>, S
             .find(|record| record.kind == 0x0907)
             .ok_or("Function template has no expression")?;
         let offset = record.start - rs[first].start;
-        let encoded_record = encode_expression_record(payload(source, *record), expression)?;
+        let encoded_record = encode_expression_record(payload(source, record), expression)?;
         group.splice(offset..offset + (record.end - record.start), encoded_record);
     }
     Ok(group)
@@ -1419,7 +1391,7 @@ pub fn encode_referenced_definition_group(
     let mut group = Vec::new();
     let mut found_refs = false;
     let mut found_expression = false;
-    for &record in &rs[first..=last] {
+    for record in &rs[first..=last] {
         match record.kind {
             0x07d2 => {
                 let refs = payload(template, record);
@@ -1486,7 +1458,7 @@ pub fn encode_derivative_group(
         .iter()
         .find(|record| record.kind == 0x07d2)
         .ok_or("Derivative template has no source")?;
-    if payload(source, *refs).len() != 8 {
+    if payload(source, refs).len() != 8 {
         return Err("Invalid derivative template source".into());
     }
     let ref_offset = refs.start - start;
@@ -1504,7 +1476,7 @@ pub fn encode_derivative_group(
         .checked_add_signed(reference_delta)
         .ok_or("Invalid derivative expression offset")?;
     let replacement =
-        encode_expression_record_with_sources(payload(source, *record), expression, sources.len())?;
+        encode_expression_record_with_sources(payload(source, record), expression, sources.len())?;
     group.splice(
         record_start..record_start + record.end - record.start,
         replacement,
@@ -1538,11 +1510,11 @@ pub fn encode_plot_group(
         .iter()
         .find(|record| record.kind == 0x07d2)
         .ok_or("Function plot template has no dependencies")?;
-    let data = payload(source, *refs);
+    let data = payload(source, refs);
     if data.len() != 12 || u32_at(data, 0) != 2 {
         return Err("Invalid function plot template dependencies".into());
     }
-    let offset = refs.payload_start - start;
+    let offset = refs.data.start - start;
     group[offset + 4..offset + 8].copy_from_slice(&definition_id.to_le_bytes());
     group[offset + 8..offset + 12].copy_from_slice(&frame_id.to_le_bytes());
     Ok(group)
@@ -1571,15 +1543,15 @@ pub fn encode_plot_group_with_range(
         .into_iter()
         .find(|record| record.kind == 0x0902)
         .ok_or("Function plot template has no range")?;
-    decode_plot_range(payload(&bytes, range))?;
-    bytes[range.payload_start..range.payload_start + 8].copy_from_slice(&min.to_le_bytes());
-    bytes[range.payload_start + 8..range.payload_start + 16].copy_from_slice(&max.to_le_bytes());
-    bytes[range.payload_start + 16..range.payload_start + 20]
+    decode_plot_range(payload(&bytes, &range))?;
+    bytes[range.data.start..range.data.start + 8].copy_from_slice(&min.to_le_bytes());
+    bytes[range.data.start + 8..range.data.start + 16].copy_from_slice(&max.to_le_bytes());
+    bytes[range.data.start + 16..range.data.start + 20]
         .copy_from_slice(&samples.to_le_bytes());
-    bytes[range.payload_start + 20..range.payload_start + 24]
+    bytes[range.data.start + 20..range.data.start + 24]
         .copy_from_slice(&mode.native_word().to_le_bytes());
     set_plot_presentation(
-        &mut bytes[range.payload_start..range.payload_start + 40],
+        &mut bytes[range.data.start..range.data.start + 40],
         presentation,
     )?;
     Ok(bytes[4..].to_vec())
@@ -1610,7 +1582,7 @@ pub fn encode_plot_groups(
         .iter()
         .find(|record| record.kind == 0x07d2)
         .ok_or("Function plot template has no dependencies")?;
-    let ref_offset = ref_record.payload_start - start;
+    let ref_offset = ref_record.data.start - start;
     plot[ref_offset + 4..ref_offset + 8].copy_from_slice(&definition_id.to_le_bytes());
     plot[ref_offset + 8..ref_offset + 12].copy_from_slice(&coordinate_system_id.to_le_bytes());
     let mut encoded = encode_definition_group(expression)?;
@@ -1629,17 +1601,17 @@ pub fn encode_minimal_plot_document(expression: SimpleFunction) -> Result<Vec<u8
         .iter()
         .find(|record| record.kind == 0x03e8)
         .ok_or("Missing page record")?;
-    if payload(&bytes, *page).len() < 28 || u32_at(&bytes, page.payload_start + 24) != 6 {
+    if payload(&bytes, page).len() < 28 || u32_at(&bytes, page.data.start + 24) != 6 {
         return Err("Function base has unexpected object count".into());
     }
     let link = records
         .iter()
         .find(|record| record.kind == 0x232d)
         .ok_or("Missing coordinate-system page link")?;
-    if payload(&bytes, *link) != 6u32.to_le_bytes() {
+    if payload(&bytes, link) != 6u32.to_le_bytes() {
         return Err("Function base has unexpected coordinate system".into());
     }
-    bytes[page.payload_start + 24..page.payload_start + 28].copy_from_slice(&8u32.to_le_bytes());
+    bytes[page.data.start + 24..page.data.start + 28].copy_from_slice(&8u32.to_le_bytes());
     let mut appended = encode_plot_groups(&expression, 7, 6)?;
     appended.extend_from_slice(&4u32.to_le_bytes());
     appended.extend_from_slice(&0x2328u32.to_le_bytes());

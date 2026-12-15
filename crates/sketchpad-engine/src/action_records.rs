@@ -804,46 +804,21 @@ fn set_zero_terminated_text_aligned(
     Ok(())
 }
 
-fn u16_at(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
+use sketchpad_format::{u16_at, u32_at};
 
 fn parse_record_list(bytes: &[u8], max_records: usize) -> Result<Vec<Record>, String> {
-    let mut offset = 0usize;
-    let mut parsed = Vec::new();
-    while offset < bytes.len() {
-        if bytes.len() - offset < 8 {
-            return Err("Action button record header is truncated".into());
-        }
-        let len = u32_at(bytes, offset) as usize;
-        let kind = u32_at(bytes, offset + 4);
-        let start = offset
-            .checked_add(8)
-            .ok_or("Action button record offset overflow")?;
-        let end = start
-            .checked_add(len)
-            .ok_or("Action button record length overflow")?;
-        let padded_end = end
-            .checked_add(len % 2)
-            .ok_or("Action button padding overflow")?;
-        if padded_end > bytes.len() {
-            return Err("Action button record payload is truncated".into());
-        }
-        parsed.push(Record {
-            kind,
-            payload: bytes[start..end].to_vec(),
-            padding: (!len.is_multiple_of(2)).then(|| bytes[end]),
-        });
-        offset = padded_end;
-        if parsed.len() > max_records {
-            return Err("Unexpected extra record in action button group".into());
-        }
+    let raw = sketchpad_format::records_from(bytes, 0)?;
+    if raw.len() > max_records {
+        return Err("Unexpected extra record in action button group".into());
     }
-    Ok(parsed)
+    Ok(raw
+        .into_iter()
+        .map(|record| Record {
+            kind: record.kind,
+            payload: record.payload(bytes).to_vec(),
+            padding: record.padding_byte(bytes),
+        })
+        .collect())
 }
 
 fn parse_records<const N: usize>(bytes: &[u8], kinds: [u32; N]) -> Result<[Record; N], String> {

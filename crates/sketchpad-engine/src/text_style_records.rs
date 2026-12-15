@@ -30,30 +30,7 @@ pub struct FontState {
     pub underline: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Record {
-    kind: u32,
-    start: usize,
-    payload: usize,
-    end: usize,
-}
-
-fn records(bytes: &[u8]) -> Result<Vec<Record>, String> {
-    if bytes.get(..4) != Some(b"GSP4") {
-        return Err("Expected a GSP4 document".into());
-    }
-    sketchpad_format::records_from(bytes, 4).map(|records| {
-        records
-            .into_iter()
-            .map(|record| Record {
-                kind: record.kind,
-                start: record.start,
-                end: record.end,
-                payload: record.data.start,
-            })
-            .collect()
-    })
-}
+use sketchpad_format::{Record, records};
 
 /// Font tables in embedded tool canvases belong to independent namespaces.
 fn drawing_records(records: &[Record]) -> impl Iterator<Item = &Record> {
@@ -80,7 +57,7 @@ fn one<'a>(records: &[Record], bytes: &'a [u8], kind: u32) -> Result<&'a [u8], S
     }
     let len =
         u32::from_le_bytes(bytes[record.start..record.start + 4].try_into().unwrap()) as usize;
-    Ok(&bytes[record.payload..record.payload + len])
+    Ok(&bytes[record.data.start..record.data.start + len])
 }
 
 /// Read the active font fields, while rejecting unknown Boolean encodings.
@@ -97,7 +74,7 @@ pub fn decode_font_state_at(bytes: &[u8], index: usize) -> Result<FontState, Str
         .ok_or("Missing indexed font style")?;
     let len =
         u32::from_le_bytes(bytes[record.start..record.start + 4].try_into().unwrap()) as usize;
-    let style = &bytes[record.payload..record.payload + len];
+    let style = &bytes[record.data.start..record.data.start + len];
     if style.len() != 20 {
         return Err("Unsupported font style record".into());
     }
@@ -111,7 +88,7 @@ pub fn decode_font_state_at(bytes: &[u8], index: usize) -> Result<FontState, Str
             .try_into()
             .unwrap(),
     ) as usize;
-    let family_record = &bytes[family_record.payload..family_record.payload + family_len];
+    let family_record = &bytes[family_record.data.start..family_record.data.start + family_len];
     decode_font_payloads(style, family_record)
 }
 
@@ -163,7 +140,7 @@ pub fn font_families(bytes: &[u8]) -> Result<Vec<String>, String> {
         .map(|record| {
             let len = u32::from_le_bytes(bytes[record.start..record.start + 4].try_into().unwrap())
                 as usize;
-            let payload = &bytes[record.payload..record.payload + len];
+            let payload = &bytes[record.data.start..record.data.start + len];
             decode_font_family_payload(payload)
         })
         .collect()

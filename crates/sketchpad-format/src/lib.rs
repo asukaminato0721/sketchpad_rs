@@ -82,7 +82,38 @@ pub struct Record {
     /// End of the record, including its optional alignment byte.
     pub end: usize,
 }
+
+impl Record {
+    #[inline]
+    pub fn payload<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.data.clone()]
+    }
+
+    #[inline]
+    pub fn raw<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.start..self.end]
+    }
+
+    #[inline]
+    pub fn payload_len(&self) -> usize {
+        self.data.len()
+    }
+
+    #[inline]
+    pub fn padding_byte(&self, bytes: &[u8]) -> Option<u8> {
+        (self.end > self.data.end).then(|| bytes[self.data.end])
+    }
+}
+
 pub type PageTitleSlot = (Option<usize>, usize, Option<String>);
+pub fn try_u16_at(b: &[u8], i: usize) -> Option<u16> {
+    let end = i.checked_add(2)?;
+    Some(u16::from_le_bytes(b.get(i..end)?.try_into().ok()?))
+}
+pub fn try_i16_at(b: &[u8], i: usize) -> Option<i16> {
+    let end = i.checked_add(2)?;
+    Some(i16::from_le_bytes(b.get(i..end)?.try_into().ok()?))
+}
 pub fn try_u32_at(b: &[u8], i: usize) -> Option<u32> {
     let end = i.checked_add(4)?;
     Some(u32::from_le_bytes(b.get(i..end)?.try_into().ok()?))
@@ -90,6 +121,12 @@ pub fn try_u32_at(b: &[u8], i: usize) -> Option<u32> {
 pub fn try_f64_at(b: &[u8], i: usize) -> Option<f64> {
     let end = i.checked_add(8)?;
     Some(f64::from_le_bytes(b.get(i..end)?.try_into().ok()?))
+}
+pub fn u16_at(b: &[u8], i: usize) -> u16 {
+    try_u16_at(b, i).expect("u16_at out of bounds")
+}
+pub fn i16_at(b: &[u8], i: usize) -> i16 {
+    try_i16_at(b, i).expect("i16_at out of bounds")
 }
 pub fn u32_at(b: &[u8], i: usize) -> u32 {
     try_u32_at(b, i).expect("u32_at out of bounds")

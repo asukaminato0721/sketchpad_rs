@@ -172,29 +172,7 @@ pub struct ValueEquationGroup {
     pub visible: bool,
 }
 
-#[derive(Clone, Debug)]
-struct Record {
-    kind: u32,
-    start: usize,
-    payload: Range<usize>,
-    end: usize,
-}
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-fn records(b: &[u8], start: usize) -> Result<Vec<Record>, String> {
-    sketchpad_format::records_from(b, start).map(|records| {
-        records
-            .into_iter()
-            .map(|record| Record {
-                kind: record.kind,
-                start: record.start,
-                end: record.end,
-                payload: record.data,
-            })
-            .collect()
-    })
-}
+use sketchpad_format::{records_from as records, u32_at};
 
 pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
     let rs = records(group, 0)?;
@@ -203,11 +181,11 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
     let attribute_index = style_index + 1;
     let empty_attribute = rs
         .get(attribute_index)
-        .is_some_and(|r| r.kind == 0x232e && r.payload.is_empty());
+        .is_some_and(|r| r.kind == 0x232e && r.data.is_empty());
     let end_index = attribute_index + usize::from(empty_attribute);
     if rs.len() != end_index + 1
         || rs[0].kind != 0x07d0
-        || rs[0].payload.len() != 28
+        || rs[0].data.len() != 28
         || rs[1].kind != 0x07d2
         || rs[style_index].kind != 0x07d8
         || rs[end_index].kind != 0x07d7
@@ -215,17 +193,17 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
     {
         return Err("Unsupported Value/Equation group layout".into());
     }
-    let header = &group[rs[0].payload.clone()];
+    let header = &group[rs[0].data.clone()];
     let kind = ValueEquationKind::from_code(u16::from_le_bytes(header[..2].try_into().unwrap()))
         .ok_or("Unsupported Value/Equation code")?;
     if empty_attribute && kind != ValueEquationKind::PointValue {
         return Err("Unsupported equation attribute".into());
     }
-    let refs = &group[rs[1].payload.clone()];
+    let refs = &group[rs[1].data.clone()];
     if refs.len() != 12 || u32_at(refs, 0) != 2 || u32_at(refs, 4) == 0 || u32_at(refs, 8) == 0 {
         return Err("Invalid Value/Equation references".into());
     }
-    let aux = &group[rs[2].payload.clone()];
+    let aux = &group[rs[2].data.clone()];
     match kind {
         ValueEquationKind::PointValue => {
             if rs[2].kind != 0x0903
@@ -254,9 +232,9 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
         }
     }
     if labeled {
-        crate::text_records::LabelAux::parse(&group[rs[3].payload.clone()])?;
+        crate::text_records::LabelAux::parse(&group[rs[3].data.clone()])?;
     }
-    let style = &group[rs[style_index].payload.clone()];
+    let style = &group[rs[style_index].data.clone()];
     if style.len() != 2 {
         return Err("Unsupported measurement style".into());
     }
@@ -311,7 +289,7 @@ fn encode_group_from_template(source: &[u8], references: [u32; 2]) -> Result<Vec
     let range = last_group(source)?;
     let mut group = source[range].to_vec();
     let rs = records(&group, 0)?;
-    let begin = rs[1].payload.start + 4;
+    let begin = rs[1].data.start + 4;
     group[begin..begin + 4].copy_from_slice(&references[0].to_le_bytes());
     group[begin + 4..begin + 8].copy_from_slice(&references[1].to_le_bytes());
     decode_group(&group)?;
@@ -345,7 +323,7 @@ pub fn encode_arc_point_value_group(
     let mut group = encode_group_from_template(source, references)?;
     if through_three_points {
         let rs = records(&group, 0)?;
-        let aux = rs[2].payload.start;
+        let aux = rs[2].data.start;
         group[aux + 30..aux + 32].copy_from_slice(&parameter.to_le_bytes()[6..8]);
     }
     decode_group(&group)?;
@@ -356,7 +334,7 @@ pub fn encode_arc_point_value_group(
 pub fn encode_straight_point_value_group(references: [u32; 2]) -> Result<Vec<u8>, String> {
     let mut group = encode_group(ValueEquationKind::PointValue, references)?;
     let rs = records(&group, 0)?;
-    let aux = rs[2].payload.start;
+    let aux = rs[2].data.start;
     group[aux + 22..aux + 24].fill(0);
     group[aux + 30..aux + 32].fill(0);
     decode_group(&group)?;
@@ -375,7 +353,7 @@ pub fn append_to_base(
     }
     let rs = records(base, 4)?;
     let pages = rs.iter().filter(|r| r.kind == 0x03e8).collect::<Vec<_>>();
-    if pages.len() != 1 || pages[0].payload.len() < 28 {
+    if pages.len() != 1 || pages[0].data.len() < 28 {
         return Err("Expected one page".into());
     }
     if rs.iter().any(|r| r.kind == 0x2328) {
@@ -383,14 +361,14 @@ pub fn append_to_base(
     }
     let groups = rs.iter().filter(|r| r.kind == 0x07d0).collect::<Vec<_>>();
     let count = groups.len() as u32;
-    if u32_at(base, pages[0].payload.start + 24) != count
+    if u32_at(base, pages[0].data.start + 24) != count
         || references.iter().any(|&id| id == 0 || id > count)
     {
         return Err("Invalid base object count or references".into());
     }
     let code = |id: u32| {
         u16::from_le_bytes(
-            base[groups[id as usize - 1].payload.start..groups[id as usize - 1].payload.start + 2]
+            base[groups[id as usize - 1].data.start..groups[id as usize - 1].data.start + 2]
                 .try_into()
                 .unwrap(),
         )
@@ -415,7 +393,7 @@ pub fn append_to_base(
         .map(|r| r.start)
         .unwrap_or(trailer);
     let mut result = base.to_vec();
-    let page_count = pages[0].payload.start + 24;
+    let page_count = pages[0].data.start + 24;
     result[page_count..page_count + 4].copy_from_slice(&(count + 1).to_le_bytes());
     let mut added =
         if kind == ValueEquationKind::PointValue && matches!(code(references[1]), 63 | 64) {
@@ -465,11 +443,11 @@ mod tests {
             assert_eq!(value.references, refs);
             let rs = records(group, 0).unwrap();
             let mut moved = group.to_vec();
-            moved[rs[2].payload.start + 12..rs[2].payload.start + 16]
+            moved[rs[2].data.start + 12..rs[2].data.start + 16]
                 .copy_from_slice(&[0x38, 0xff, 0x39, 0x30]);
             assert_eq!(decode_group(&moved).unwrap(), value);
             let mut broken = group.to_vec();
-            broken[rs[3].payload.start + 22..rs[3].payload.start + 24]
+            broken[rs[3].data.start + 22..rs[3].data.start + 24]
                 .copy_from_slice(&u16::MAX.to_le_bytes());
             assert!(decode_group(&broken).is_err());
         }
@@ -662,7 +640,7 @@ mod tests {
         );
         let mut group = encode_group(ValueEquationKind::PointValue, [4, 3]).unwrap();
         let rs = records(&group, 0).unwrap();
-        group[rs[2].payload.start + 2] = 0xff;
+        group[rs[2].data.start + 2] = 0xff;
         assert!(decode_group(&group).is_err());
     }
 

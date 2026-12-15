@@ -76,31 +76,7 @@ impl PlotPoint {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Record {
-    kind: u32,
-    start: usize,
-    payload: Range<usize>,
-    end: usize,
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-}
-
-fn records(bytes: &[u8], at: usize) -> Result<Vec<Record>, String> {
-    sketchpad_format::records_from(bytes, at).map(|records| {
-        records
-            .into_iter()
-            .map(|record| Record {
-                kind: record.kind,
-                start: record.start,
-                end: record.end,
-                payload: record.data,
-            })
-            .collect()
-    })
-}
+use sketchpad_format::{Record, records_from as records, u32_at};
 
 fn last_group(bytes: &[u8]) -> Result<Range<usize>, String> {
     if !bytes.starts_with(b"GSP4") {
@@ -142,39 +118,39 @@ pub fn decode_group(group: &[u8]) -> Result<PlotPoint, String> {
             | [0x07d0, 0x07d2, 0x07d3, 0x232e, 0x07d7]
             | [0x07d0, 0x07d2, 0x07d3, 0x07d5, 0x07d8, 0x07d7]
             | [0x07d0, 0x07d2, 0x07d3, 0x07d5, 0x07d8, 0x232e, 0x07d7]
-    ) || rs[0].payload.len() != 28
-        || rs[2].payload.len() != 20
-        || !rs.last().unwrap().payload.is_empty()
+    ) || rs[0].data.len() != 28
+        || rs[2].data.len() != 20
+        || !rs.last().unwrap().data.is_empty()
     {
         return Err("Unsupported Plot Points record sequence".into());
     }
     if kinds[3] == 0x07d5 {
-        crate::text_records::LabelAux::parse(&group[rs[3].payload.clone()])?;
-        if rs[4].payload.len() != 2 {
+        crate::text_records::LabelAux::parse(&group[rs[3].data.clone()])?;
+        if rs[4].data.len() != 2 {
             return Err("Invalid Plot Points label font".into());
         }
     }
     if rs
         .iter()
-        .any(|record| record.kind == 0x232e && !record.payload.is_empty())
+        .any(|record| record.kind == 0x232e && !record.data.is_empty())
     {
         return Err("Unsupported Plot Points attribute payload".into());
     }
-    let header = u32_at(group, rs[0].payload.start);
+    let header = u32_at(group, rs[0].data.start);
     let code = header & 0xffff;
     let mode = match code {
         67 => PlotPointsMode::Cartesian,
         68 => PlotPointsMode::Polar,
         _ => return Err("Unsupported Plot Points object code".into()),
     };
-    if u32_at(group, rs[2].payload.start) != code {
+    if u32_at(group, rs[2].data.start) != code {
         return Err("Invalid Plot Points payload tag".into());
     }
-    if header >> 16 > 4 || group[rs[0].payload.start + 6..rs[0].payload.start + 10] != [1, 0, 56, 0]
+    if header >> 16 > 4 || group[rs[0].data.start + 6..rs[0].data.start + 10] != [1, 0, 56, 0]
     {
         return Err("Unsupported Plot Points header".into());
     }
-    let reference_data = &group[rs[1].payload.clone()];
+    let reference_data = &group[rs[1].data.clone()];
     // 07d2 starts with a reference count, independent of the visibility flags
     // in the object header. Both Native templates and every observed corpus
     // point store [1, frame]; the first word is not an object dependency.
@@ -187,12 +163,12 @@ pub fn decode_group(group: &[u8]) -> Result<PlotPoint, String> {
     }
     let stored = [
         f64::from_le_bytes(
-            group[rs[2].payload.start + 4..rs[2].payload.start + 12]
+            group[rs[2].data.start + 4..rs[2].data.start + 12]
                 .try_into()
                 .unwrap(),
         ),
         f64::from_le_bytes(
-            group[rs[2].payload.start + 12..rs[2].payload.start + 20]
+            group[rs[2].data.start + 12..rs[2].data.start + 20]
                 .try_into()
                 .unwrap(),
         ),
@@ -232,13 +208,13 @@ pub fn encode_group(
     let template = mode.template();
     let mut group = template[last_group(template)?].to_vec();
     let rs = records(&group, 0)?;
-    group[rs[1].payload.start..rs[1].payload.start + 4]
+    group[rs[1].data.start..rs[1].data.start + 4]
         .copy_from_slice(&references[0].to_le_bytes());
-    group[rs[1].payload.start + 4..rs[1].payload.start + 8]
+    group[rs[1].data.start + 4..rs[1].data.start + 8]
         .copy_from_slice(&references[1].to_le_bytes());
-    group[rs[2].payload.start + 4..rs[2].payload.start + 12]
+    group[rs[2].data.start + 4..rs[2].data.start + 12]
         .copy_from_slice(&stored[0].to_le_bytes());
-    group[rs[2].payload.start + 12..rs[2].payload.start + 20]
+    group[rs[2].data.start + 12..rs[2].data.start + 20]
         .copy_from_slice(&stored[1].to_le_bytes());
     decode_group(&group)?;
     Ok(group)
@@ -268,16 +244,16 @@ pub fn append_t1_plot(
     let rs = records(base, 4)?;
     let page = rs.iter().filter(|r| r.kind == 0x03e8).collect::<Vec<_>>();
     let groups = rs.iter().filter(|r| r.kind == 0x07d0).collect::<Vec<_>>();
-    if page.len() != 1 || page[0].payload.len() < 28 || groups.len() != 8 {
+    if page.len() != 1 || page[0].data.len() < 28 || groups.len() != 8 {
         return Err("Expected one-page t[1] table and coordinate system".into());
     }
     let codes = groups
         .iter()
-        .map(|r| u32_at(base, r.payload.start) & 0xffff)
+        .map(|r| u32_at(base, r.data.start) & 0xffff)
         .collect::<Vec<_>>();
     if codes != [0, 91, 0, 52, 58, 54, 58, 61]
         || references != [1, 8]
-        || u32_at(base, page[0].payload.start + 24) != 8
+        || u32_at(base, page[0].data.start + 24) != 8
     {
         return Err("Unsupported Plot Points source or frame".into());
     }
@@ -294,23 +270,23 @@ pub fn append_t1_plot(
         .iter()
         .find(|r| r.kind == 0x07d2 && r.start > groups[1].start)
         .ok_or("Missing table source")?;
-    if base[table_ref.payload.clone()] != 1_u32.to_le_bytes().repeat(2) {
+    if base[table_ref.data.clone()] != 1_u32.to_le_bytes().repeat(2) {
         return Err("Only a table of t[1] is supported".into());
     }
     let marker = rs
         .iter()
         .find(|r| r.kind == 0x2328)
         .ok_or("Missing selected table marker")?;
-    if marker.payload.len() != 4 || u32_at(base, marker.payload.start) != 2 {
+    if marker.data.len() != 4 || u32_at(base, marker.data.start) != 2 {
         return Err("Expected selected one-column table".into());
     }
     if rs.iter().filter(|r| r.kind == 0x232d).count() != 1 {
         return Err("Expected one active coordinate frame".into());
     }
     let mut output = base.to_vec();
-    output[page[0].payload.start + 24..page[0].payload.start + 28]
+    output[page[0].data.start + 24..page[0].data.start + 28]
         .copy_from_slice(&9_u32.to_le_bytes());
-    output[marker.payload.clone()].copy_from_slice(&9_u32.to_le_bytes());
+    output[marker.data.clone()].copy_from_slice(&9_u32.to_le_bytes());
     output.splice(
         marker.start..marker.start,
         encode_t1_group(mode, references)?,
@@ -454,7 +430,7 @@ mod tests {
                 .unwrap();
             let mut nonempty = group.clone();
             nonempty[attribute.start..attribute.start + 4].copy_from_slice(&2_u32.to_le_bytes());
-            nonempty.splice(attribute.payload.start..attribute.payload.start, [0, 0]);
+            nonempty.splice(attribute.data.start..attribute.data.start, [0, 0]);
             assert!(decode_group(&nonempty).is_err());
         }
     }
@@ -484,12 +460,12 @@ mod tests {
             let rs = records(&group, 0).unwrap();
             for count in [0_u32, 2, u32::MAX] {
                 let mut broken = group.clone();
-                broken[rs[1].payload.start..rs[1].payload.start + 4]
+                broken[rs[1].data.start..rs[1].data.start + 4]
                     .copy_from_slice(&count.to_le_bytes());
                 assert!(decode_group(&broken).is_err());
             }
             let mut wrong_tag = group.clone();
-            wrong_tag[rs[2].payload.start..rs[2].payload.start + 4]
+            wrong_tag[rs[2].data.start..rs[2].data.start + 4]
                 .copy_from_slice(&66_u32.to_le_bytes());
             assert!(decode_group(&wrong_tag).is_err());
             assert!(decode_group(&group[..group.len() - 1]).is_err());
@@ -509,7 +485,7 @@ mod tests {
         assert!(append_t1_plot(&made, PlotPointsMode::Cartesian, [1, 8]).is_err());
         let mut broken = encode_t1_group(PlotPointsMode::Cartesian, [1, 8]).unwrap();
         let rs = records(&broken, 0).unwrap();
-        broken[rs[2].payload.start + 4..rs[2].payload.start + 12]
+        broken[rs[2].data.start + 4..rs[2].data.start + 12]
             .copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(decode_group(&broken).is_err());
     }

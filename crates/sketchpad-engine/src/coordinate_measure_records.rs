@@ -119,31 +119,7 @@ pub struct CoordinateMeasurement {
     pub visible: bool,
 }
 
-#[derive(Clone, Debug)]
-struct Record {
-    kind: u32,
-    start: usize,
-    payload: Range<usize>,
-    end: usize,
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-}
-
-fn records(bytes: &[u8], start: usize) -> Result<Vec<Record>, String> {
-    sketchpad_format::records_from(bytes, start).map(|records| {
-        records
-            .into_iter()
-            .map(|record| Record {
-                kind: record.kind,
-                start: record.start,
-                end: record.end,
-                payload: record.data,
-            })
-            .collect()
-    })
-}
+use sketchpad_format::{records_from as records, u32_at};
 
 pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     let rs = records(group, 0)?;
@@ -151,11 +127,11 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
         || rs[0].kind != 0x07d0
         || rs.last().unwrap().kind != 0x07d7
         || rs.last().unwrap().end != group.len()
-        || rs[0].payload.len() != 28
+        || rs[0].data.len() != 28
     {
         return Err("Invalid coordinate measurement group".into());
     }
-    let header = &group[rs[0].payload.clone()];
+    let header = &group[rs[0].data.clone()];
     let kind =
         CoordinateMeasureKind::from_code(u16::from_le_bytes(header[..2].try_into().unwrap()))
             .ok_or("Unsupported coordinate measurement code")?;
@@ -171,7 +147,7 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
         ) && labeled
             && header[6..10] == [7, 0, 51, 0]
             && rs[index].kind == 0x232e
-            && rs[index].payload.is_empty()
+            && rs[index].data.is_empty()
     });
     let expected: &[u32] = match kind {
         CoordinateMeasureKind::Coordinates => &[0x07d0, 0x07d2, 0x08fc, 0x07d8, 0x07d7],
@@ -187,7 +163,7 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     {
         return Err("Unsupported coordinate measurement record layout".into());
     }
-    let refs = &group[rs[1].payload.clone()];
+    let refs = &group[rs[1].data.clone()];
     if refs.len() != 4 + kind.reference_count() * 4
         || u32_at(refs, 0) as usize != kind.reference_count()
     {
@@ -201,7 +177,7 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     {
         return Err("Invalid coordinate measurement dependency".into());
     }
-    let aux = &group[rs[2].payload.clone()];
+    let aux = &group[rs[2].data.clone()];
     if kind == CoordinateMeasureKind::Coordinates {
         if aux.len() < 20
             || u32_at(aux, 0) != 0x08fc
@@ -227,9 +203,9 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
     // The final presentation word varies in native coordinate records, as in
     // ordinary measurements. Preserve it without using it as geometry data.
     if labeled {
-        crate::text_records::LabelAux::parse(&group[rs[3].payload.clone()])?;
+        crate::text_records::LabelAux::parse(&group[rs[3].data.clone()])?;
     }
-    let style = &group[rs[style_index].payload.clone()];
+    let style = &group[rs[style_index].data.clone()];
     if style.len() != 2 {
         return Err("Unsupported coordinate measurement style".into());
     }
@@ -289,9 +265,9 @@ pub fn encode_group(kind: CoordinateMeasureKind, references: &[u32]) -> Result<V
     let group = last_group(template)?;
     let mut output = template[group].to_vec();
     let rs = records(&output, 0)?;
-    output[rs[0].payload.start..rs[0].payload.start + 2]
+    output[rs[0].data.start..rs[0].data.start + 2]
         .copy_from_slice(&kind.code().to_le_bytes());
-    let payload = rs[1].payload.clone();
+    let payload = rs[1].data.clone();
     for (i, reference) in references.iter().enumerate() {
         output[payload.start + 4 + i * 4..payload.start + 8 + i * 4]
             .copy_from_slice(&reference.to_le_bytes());
@@ -342,15 +318,15 @@ pub fn encode_on_original_base(
         .iter()
         .find(|r| r.kind == 0x03e8)
         .ok_or("No page record")?;
-    if u32_at(&bytes, page.payload.start + 24) != 9 {
+    if u32_at(&bytes, page.data.start + 24) != 9 {
         return Err("Unexpected base object count".into());
     }
-    let page_count_offset = page.payload.start + 24;
+    let page_count_offset = page.data.start + 24;
     let link = rs
         .iter()
         .find(|r| r.kind == 0x232d)
         .ok_or("No coordinate-system link")?;
-    if u32_at(&bytes, link.payload.start) != 9 {
+    if u32_at(&bytes, link.data.start) != 9 {
         return Err("Unexpected coordinate-system link".into());
     }
     if references.last() != Some(&9)

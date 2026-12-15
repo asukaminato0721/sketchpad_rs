@@ -4,8 +4,6 @@
 //! points. Writing covers a single independent picture and the proved point
 //! and three-point forms emitted while materializing embedded tools.
 
-use std::ops::Range;
-
 const RESOURCE: u32 = 0x0514;
 const OBJECT_HEADER: u32 = 0x07d0;
 const IMAGE_SIZE: u32 = 0x090c;
@@ -32,13 +30,7 @@ const POINT_HEADER: [u8; 28] = [
     99, 0, 0, 0, 0, 0, 16, 0, 78, 0, 33, 1, 255, 0, 0, 0, 255, 255, 81, 92, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-#[derive(Clone, Debug)]
-struct Record {
-    start: usize,
-    kind: u32,
-    payload: Range<usize>,
-    end: usize,
-}
+use sketchpad_format::{Record, records, u32_at};
 
 #[derive(Clone, Debug)]
 pub struct ImageFile {
@@ -68,7 +60,7 @@ pub fn imported_cropped_image_catalog(bytes: &[u8]) -> Result<Vec<CroppedPicture
     let records = records(bytes)?;
     let mut crops = Vec::new();
     for (index, header) in records.iter().enumerate() {
-        let h = &bytes[header.payload.clone()];
+        let h = &bytes[header.data.clone()];
         if header.kind != OBJECT_HEADER
             || h.len() != 28
             || u16::from_le_bytes([h[0], h[1]]) != 108
@@ -89,17 +81,17 @@ pub fn imported_cropped_image_catalog(bytes: &[u8]) -> Result<Vec<CroppedPicture
             continue;
         };
         if refs.kind != 0x07d2
-            || refs.payload.len() != 12
+            || refs.data.len() != 12
             || size.kind != IMAGE_SIZE
-            || size.payload.len() != 16
-            || marker.is_some_and(|record| !record.payload.is_empty())
+            || size.data.len() != 16
+            || marker.is_some_and(|record| !record.data.is_empty())
             || end.kind != OBJECT_END
-            || !end.payload.is_empty()
+            || !end.data.is_empty()
         {
             continue;
         }
-        let refs = &bytes[refs.payload.clone()];
-        let dimensions = &bytes[size.payload.clone()];
+        let refs = &bytes[refs.data.clone()];
+        let dimensions = &bytes[size.data.clone()];
         let source = u32_at(refs, 4);
         let polygon = u32_at(refs, 8);
         let source_dimensions = (u32_at(dimensions, 0), u32_at(dimensions, 4));
@@ -180,7 +172,7 @@ fn validated_resources<'a>(
     let mut pngs = Vec::with_capacity(resources.len());
     let mut dimensions = Vec::with_capacity(resources.len());
     for resource in resources {
-        let payload = &bytes[resource.payload.clone()];
+        let payload = &bytes[resource.data.clone()];
         if payload.len() < 8 {
             return Err("Picture resource header is truncated".into());
         }
@@ -200,7 +192,7 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
     let (pngs, dimensions) = validated_resources(bytes, &records)?;
     let mut images = Vec::new();
     for (index, header) in records.iter().enumerate() {
-        let h = &bytes[header.payload.clone()];
+        let h = &bytes[header.data.clone()];
         if header.kind != OBJECT_HEADER || h.len() != 28 || h[6..10] != [16, 0, 78, 0] {
             continue;
         }
@@ -211,16 +203,16 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
         if refs.kind != 0x07d2 {
             continue;
         }
-        let refs_bytes = &bytes[refs.payload.clone()];
+        let refs_bytes = &bytes[refs.data.clone()];
         let (size_index, attachment) = match code {
-            99 if refs.payload.len() == 8 && u32_at(refs_bytes, 0) == 1 => {
+            99 if refs.data.len() == 8 && u32_at(refs_bytes, 0) == 1 => {
                 let Some(operation) = records.get(index + 2) else {
                     continue;
                 };
-                if operation.kind != 0x07d3 || operation.payload.len() != 28 {
+                if operation.kind != 0x07d3 || operation.data.len() != 28 {
                     continue;
                 }
-                let op = &bytes[operation.payload.clone()];
+                let op = &bytes[operation.data.clone()];
                 if u32_at(refs_bytes, 4) == 0 || u32_at(op, 0) != 99 {
                     continue;
                 }
@@ -243,14 +235,14 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
                     },
                 )
             }
-            85 if refs.payload.len() == 12 && u32_at(refs_bytes, 0) == 2 => (
+            85 if refs.data.len() == 12 && u32_at(refs_bytes, 0) == 2 => (
                 index + 2,
                 ReadOnlyImageAttachment::Rectangle {
                     bottom_right: u32_at(refs_bytes, 4),
                     top_left: u32_at(refs_bytes, 8),
                 },
             ),
-            100 if refs.payload.len() == 16 && u32_at(refs_bytes, 0) == 3 => (
+            100 if refs.data.len() == 16 && u32_at(refs_bytes, 0) == 3 => (
                 index + 2,
                 ReadOnlyImageAttachment::Parallelogram {
                     top_left: u32_at(refs_bytes, 4),
@@ -268,13 +260,13 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
         };
         let auxiliary = records.get(size_index + 1);
         let resource_index = match auxiliary.map(|record| record.kind) {
-            Some(0x232e) if auxiliary.is_some_and(|record| record.payload.is_empty()) => {
+            Some(0x232e) if auxiliary.is_some_and(|record| record.data.is_empty()) => {
                 size_index + 2
             }
             Some(0x07d5)
                 if matches!(code, 99 | 100)
                     && auxiliary.is_some_and(|record| {
-                        internal_image_label(&bytes[record.payload.clone()])
+                        internal_image_label(&bytes[record.data.clone()])
                     }) =>
             {
                 size_index + 2
@@ -288,20 +280,20 @@ pub fn imported_attached_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyAttac
             continue;
         };
         if size.kind != IMAGE_SIZE
-            || size.payload.len() != 16
+            || size.data.len() != 16
             || resource.kind != IMAGE_RESOURCE
-            || resource.payload.len() != 2
+            || resource.data.len() != 2
             || end.kind != OBJECT_END
-            || !end.payload.is_empty()
+            || !end.data.is_empty()
         {
             continue;
         }
         let resource_id =
-            u16::from_le_bytes(bytes[resource.payload.clone()].try_into().unwrap()) as usize;
+            u16::from_le_bytes(bytes[resource.data.clone()].try_into().unwrap()) as usize;
         let Some(&expected) = dimensions.get(resource_id) else {
             continue;
         };
-        let stored_size = &bytes[size.payload.clone()];
+        let stored_size = &bytes[size.data.clone()];
         let exact_size = [expected.0, expected.1, expected.0, expected.1];
         let observed_size = (0..4)
             .map(|at| u32_at(stored_size, at * 4))
@@ -343,7 +335,7 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
     let (pngs, dimensions) = validated_resources(bytes, &records)?;
     let mut images = Vec::new();
     for (index, header) in records.iter().enumerate() {
-        let h = &bytes[header.payload.clone()];
+        let h = &bytes[header.data.clone()];
         if header.kind != OBJECT_HEADER
             || h.len() != 28
             || h[..2] != [0, 0]
@@ -376,23 +368,23 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
             continue;
         };
         if size.kind != IMAGE_SIZE
-            || size.payload.len() != 16
+            || size.data.len() != 16
             || transform.kind != IMAGE_TRANSFORM
-            || transform.payload.len() != 48
-            || marker.is_some_and(|record| !record.payload.is_empty())
+            || transform.data.len() != 48
+            || marker.is_some_and(|record| !record.data.is_empty())
             || resource_ref.kind != IMAGE_RESOURCE
-            || resource_ref.payload.len() != 2
+            || resource_ref.data.len() != 2
             || terminator.kind != OBJECT_END
-            || !terminator.payload.is_empty()
+            || !terminator.data.is_empty()
         {
             continue;
         }
         let resource_id =
-            u16::from_le_bytes(bytes[resource_ref.payload.clone()].try_into().unwrap()) as usize;
+            u16::from_le_bytes(bytes[resource_ref.data.clone()].try_into().unwrap()) as usize;
         let Some(&expected) = dimensions.get(resource_id) else {
             continue;
         };
-        let size_payload = &bytes[size.payload.clone()];
+        let size_payload = &bytes[size.data.clone()];
         if (0..4)
             .map(|at| u32_at(size_payload, at * 4))
             .collect::<Vec<_>>()
@@ -403,7 +395,7 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
         let mut matrix = [0.; 6];
         for (at, value) in matrix.iter_mut().enumerate() {
             *value = f64::from_le_bytes(
-                bytes[transform.payload.start + at * 8..transform.payload.start + (at + 1) * 8]
+                bytes[transform.data.start + at * 8..transform.data.start + (at + 1) * 8]
                     .try_into()
                     .unwrap(),
             );
@@ -420,9 +412,6 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
     Ok(images)
 }
 
-fn u32_at(data: &[u8], start: usize) -> u32 {
-    u32::from_le_bytes(data[start..start + 4].try_into().unwrap())
-}
 
 fn put_record(out: &mut Vec<u8>, kind: u32, payload: &[u8]) -> Result<(), String> {
     let payload_len = u32::try_from(payload.len()).map_err(|_| "GSP record is too large")?;
@@ -450,22 +439,6 @@ fn picture_resource(png: &[u8], dimensions: (u32, u32)) -> Result<Vec<u8>, Strin
     Ok(resource)
 }
 
-fn records(bytes: &[u8]) -> Result<Vec<Record>, String> {
-    if bytes.get(..4) != Some(b"GSP4") {
-        return Err("Expected a GSP4 document".into());
-    }
-    sketchpad_format::records_from(bytes, 4).map(|records| {
-        records
-            .into_iter()
-            .map(|record| Record {
-                kind: record.kind,
-                start: record.start,
-                end: record.end,
-                payload: record.data,
-            })
-            .collect()
-    })
-}
 
 fn png_dimensions(png: &[u8]) -> Result<(u32, u32), String> {
     if png.len() > 64 * 1024 * 1024 || png.get(..8) != Some(PNG_SIGNATURE) {
@@ -539,8 +512,8 @@ impl ImageFile {
                     IMAGE_RESOURCE,
                     OBJECT_END,
                 ]
-                && bytes[window[0].payload.clone()].len() == 28
-                && u32_at(bytes, window[0].payload.start) as u16 == 0
+                && bytes[window[0].data.clone()].len() == 28
+                && u32_at(bytes, window[0].data.start) as u16 == 0
             {
                 groups.push(window);
             }
@@ -551,20 +524,20 @@ impl ImageFile {
         let [header, size, transform, resource_ref, terminator] = *group else {
             unreachable!()
         };
-        if size.payload.len() != 16
-            || transform.payload.len() != 48
-            || resource_ref.payload.len() != 2
-            || !terminator.payload.is_empty()
-            || bytes[resource_ref.payload.clone()] != [0, 0]
+        if size.data.len() != 16
+            || transform.data.len() != 48
+            || resource_ref.data.len() != 2
+            || !terminator.data.is_empty()
+            || bytes[resource_ref.data.clone()] != [0, 0]
         {
             return Err("Unsupported picture group fields".into());
         }
-        let payload = &bytes[resource.payload.clone()];
+        let payload = &bytes[resource.data.clone()];
         if payload.len() < 8 {
             return Err("Picture resource header is truncated".into());
         }
         let dimensions = png_dimensions(&payload[8..])?;
-        let image_size = &bytes[size.payload.clone()];
+        let image_size = &bytes[size.data.clone()];
         if u32_at(payload, 0) != dimensions.0
             || u32_at(payload, 4) != dimensions.1
             || u32_at(image_size, 0) != dimensions.0
@@ -574,7 +547,7 @@ impl ImageFile {
         {
             return Err("Picture size records disagree with PNG dimensions".into());
         }
-        if bytes[transform.payload.clone()]
+        if bytes[transform.data.clone()]
             .chunks_exact(8)
             .any(|chunk| !f64::from_le_bytes(chunk.try_into().unwrap()).is_finite())
         {
@@ -588,24 +561,24 @@ impl ImageFile {
                 };
                 if [header.kind, refs.kind, size.kind, end.kind]
                     != [OBJECT_HEADER, 0x07d2, IMAGE_SIZE, OBJECT_END]
-                    || header.payload.len() != 28
-                    || u32_at(bytes, header.payload.start) as u16 != 108
-                    || refs.payload.len() != 12
-                    || u32_at(bytes, refs.payload.start) != 2
-                    || size.payload.len() != 16
-                    || !end.payload.is_empty()
+                    || header.data.len() != 28
+                    || u32_at(bytes, header.data.start) as u16 != 108
+                    || refs.data.len() != 12
+                    || u32_at(bytes, refs.data.start) != 2
+                    || size.data.len() != 16
+                    || !end.data.is_empty()
                 {
                     return None;
                 }
                 Some(CroppedPicture {
                     group_offset: header.start,
-                    source: u32_at(bytes, refs.payload.start + 4),
-                    polygon: u32_at(bytes, refs.payload.start + 8),
+                    source: u32_at(bytes, refs.data.start + 4),
+                    polygon: u32_at(bytes, refs.data.start + 8),
                     dimensions: (
-                        u32_at(bytes, size.payload.start),
-                        u32_at(bytes, size.payload.start + 4),
+                        u32_at(bytes, size.data.start),
+                        u32_at(bytes, size.data.start + 4),
                     ),
-                    visible: u32_at(bytes, header.payload.start) & 0x1_0000 == 0,
+                    visible: u32_at(bytes, header.data.start) & 0x1_0000 == 0,
                 })
             })
             .collect();
@@ -630,7 +603,7 @@ impl ImageFile {
     }
 
     pub fn png(&self) -> &[u8] {
-        &self.bytes[self.resource.payload.start + 8..self.resource.payload.end]
+        &self.bytes[self.resource.data.start + 8..self.resource.data.end]
     }
 
     pub fn resource_record(&self) -> &[u8] {
@@ -757,20 +730,20 @@ impl ImageFile {
             .windows(4)
             .find(|window| {
                 window[0].kind == OBJECT_HEADER
-                    && window[0].payload.len() == 28
-                    && u32_at(template, window[0].payload.start) as u16 == 108
+                    && window[0].data.len() == 28
+                    && u32_at(template, window[0].data.start) as u16 == 108
                     && window[1].kind == 0x07d2
-                    && window[1].payload.len() == 12
+                    && window[1].data.len() == 12
                     && window[2].kind == IMAGE_SIZE
-                    && window[2].payload.len() == 16
+                    && window[2].data.len() == 16
                     && window[3].kind == OBJECT_END
             })
             .ok_or("Missing cropped-picture template")?;
         let mut bytes = template[group[0].start..group[3].end].to_vec();
-        let refs = group[1].payload.start - group[0].start;
+        let refs = group[1].data.start - group[0].start;
         bytes[refs + 4..refs + 8].copy_from_slice(&source.to_le_bytes());
         bytes[refs + 8..refs + 12].copy_from_slice(&polygon.to_le_bytes());
-        let size = group[2].payload.start - group[0].start;
+        let size = group[2].data.start - group[0].start;
         for at in [0, 8] {
             bytes[size + at..size + at + 4].copy_from_slice(&dimensions.0.to_le_bytes());
             bytes[size + at + 4..size + at + 8].copy_from_slice(&dimensions.1.to_le_bytes());
@@ -784,16 +757,16 @@ impl ImageFile {
 
     pub fn dimensions(&self) -> (u32, u32) {
         (
-            u32_at(&self.bytes, self.size.payload.start),
-            u32_at(&self.bytes, self.size.payload.start + 4),
+            u32_at(&self.bytes, self.size.data.start),
+            u32_at(&self.bytes, self.size.data.start + 4),
         )
     }
 
     pub fn transform(&self) -> [f64; 6] {
         std::array::from_fn(|i| {
             f64::from_le_bytes(
-                self.bytes[self.transform.payload.start + 8 * i
-                    ..self.transform.payload.start + 8 * (i + 1)]
+                self.bytes[self.transform.data.start + 8 * i
+                    ..self.transform.data.start + 8 * (i + 1)]
                     .try_into()
                     .unwrap(),
             )
@@ -808,21 +781,21 @@ impl ImageFile {
             return Err("Picture transform must be finite".into());
         }
         for (i, value) in transform.iter().enumerate() {
-            let at = self.transform.payload.start + 8 * i;
+            let at = self.transform.data.start + 8 * i;
             self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
         Ok(())
     }
 
     pub fn visible(&self) -> bool {
-        u32_at(&self.bytes, self.header.payload.start) & 0x1_0000 == 0
+        u32_at(&self.bytes, self.header.data.start) & 0x1_0000 == 0
     }
 
     pub fn set_visible(&mut self, visible: bool) -> Result<(), String> {
         if !self.editable {
             return Err("Picture has derived images whose rewrite is not verified".into());
         }
-        let at = self.header.payload.start;
+        let at = self.header.data.start;
         let mut raw = u32_at(&self.bytes, at);
         if visible {
             raw &= !0x1_0000
@@ -840,9 +813,9 @@ impl ImageFile {
         let (width, height) = png_dimensions(png)?;
         let mut changed = self.bytes.clone();
         for at in [0, 8] {
-            changed[self.size.payload.start + at..self.size.payload.start + at + 4]
+            changed[self.size.data.start + at..self.size.data.start + at + 4]
                 .copy_from_slice(&width.to_le_bytes());
-            changed[self.size.payload.start + at + 4..self.size.payload.start + at + 8]
+            changed[self.size.data.start + at + 4..self.size.data.start + at + 8]
                 .copy_from_slice(&height.to_le_bytes());
         }
         let payload_len = 8usize
