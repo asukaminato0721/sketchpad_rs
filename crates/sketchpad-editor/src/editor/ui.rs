@@ -21,9 +21,48 @@ impl Editor {
         if !root.ctx().egui_wants_keyboard_input() && self.pending_action.is_none() {
             if root.input(|input| input.key_pressed(egui::Key::Escape)) {
                 self.stop_all_sounds();
+                self.pending = None;
+                self.polygon_vertices.clear();
+                self.marker_angle_points.clear();
+                self.arrow_drag_anchor = None;
                 if matches!(self.tool, super::Tool::Custom(_)) {
                     self.cancel_custom_tool();
                 }
+            }
+            if root.input(|input| input.key_pressed(egui::Key::Enter))
+                && matches!(self.tool, super::Tool::Polygon(_))
+                && !self.polygon_vertices.is_empty()
+            {
+                self.finish_polygon_tool();
+            }
+            if root.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+            }) {
+                if self.doc.redo_len() > 0 {
+                    self.apply_history(true);
+                }
+            } else if root
+                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+                && self.doc.undo_len() > 0
+            {
+                self.apply_history(false);
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+                self.select_all_matching_tool();
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::H)) {
+                self.doc.set_selected_visibility(false);
+                self.selection_order
+                    .retain(|id| self.doc.selected.contains(id));
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
+                self.pair(0);
+            }
+            if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::M)) {
+                self.pair(2);
             }
             if root.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::C)) {
                 self.copy_selected();
@@ -36,9 +75,9 @@ impl Editor {
             }
             let adjustment = root.input(|input| {
                 if input.key_pressed(egui::Key::Plus) {
-                    Some(1.)
+                    Some(1)
                 } else if input.key_pressed(egui::Key::Minus) {
-                    Some(-1.)
+                    Some(-1)
                 } else {
                     None
                 }
@@ -52,10 +91,17 @@ impl Editor {
                     Some((id, group.value(), group.animation_settings().keyboard_step))
                 });
                 if let Some((id, value, step)) = parameter {
-                    match self.doc.set_parameter_value(id, value + direction * step) {
+                    match self
+                        .doc
+                        .set_parameter_value(id, value + f64::from(direction) * step)
+                    {
                         Ok(()) => self.status = format!("Adjusted parameter {id}"),
                         Err(error) => self.status = error,
                     }
+                } else if let Ok(count) = self.doc.adjust_selected_iteration_depth(direction) {
+                    self.status = format!("Adjusted depth on {count} iteration(s)");
+                } else if let Ok(count) = self.doc.adjust_selected_resolution(direction > 0) {
+                    self.status = format!("Adjusted resolution on {count} object(s)");
                 }
             }
         }

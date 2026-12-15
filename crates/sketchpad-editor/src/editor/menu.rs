@@ -5,7 +5,9 @@ use super::{
 };
 use sketchpad_engine::action_records::{MovementSpeed, PresentationMode, ScrollPlacement};
 use sketchpad_engine::coordinate_measure_records::CoordinateMeasureKind;
-use sketchpad_engine::document::{Document, ImagePlacement, Kind, TextStyleCommand};
+use sketchpad_engine::document::{
+    Document, ImagePlacement, Kind, SegmentMarkerStyle, TextStyleCommand,
+};
 use sketchpad_engine::graph::GridForm;
 use sketchpad_engine::plot_points_records::PlotPointsMode;
 use sketchpad_engine::style_records::{LinePattern, LineWidth, PointStyle, RgbColor};
@@ -115,18 +117,8 @@ impl Editor {
                                 object.page == self.doc.active_page
                                     && object.visible
                                     && !object.deleted
-                                    && !matches!(
-                                        object.kind,
-                                        Kind::HideShowButton { .. }
-                                            | Kind::AnimationButton { .. }
-                                            | Kind::SoundButton { .. }
-                                            | Kind::MovementButton { .. }
-                                            | Kind::ScrollButton { .. }
-                                            | Kind::PresentationButton { .. }
-                                            | Kind::LinkUrlButton { .. }
-                                            | Kind::LinkPageButton { .. }
-                                            | Kind::Unsupported(_)
-                                    )
+                                    && !object.kind.is_action_button()
+                                    && !matches!(object.kind, Kind::Unsupported(_))
                                 })
                             })
                             .collect();
@@ -341,6 +333,41 @@ impl Editor {
                         }
                         ui.close();
                     }
+                    let merge_to_path = {
+                        let ordered = self
+                            .selection_order
+                            .iter()
+                            .copied()
+                            .filter(|id| self.doc.selected.contains(id))
+                            .collect::<Vec<_>>();
+                        match ordered.as_slice() {
+                            &[first, second] if self.doc.can_merge_point_to_path(first, second) => {
+                                Some((first, second))
+                            }
+                            &[first, second] if self.doc.can_merge_point_to_path(second, first) => {
+                                Some((second, first))
+                            }
+                            _ => None,
+                        }
+                    };
+                    if ui
+                        .add_enabled(
+                            merge_to_path.is_some(),
+                            egui::Button::new(tr("Merge Point to Path")),
+                        )
+                        .clicked()
+                    {
+                        let (point_id, host_id) = merge_to_path.unwrap();
+                        match self.doc.merge_point_to_path(point_id, host_id) {
+                            Ok(id) => {
+                                self.select_only(id);
+                                self.status =
+                                    format!("Merged point {point_id} onto path {host_id}");
+                            }
+                            Err(error) => self.status = error,
+                        }
+                        ui.close();
+                    }
                     let edit_definition = if self.doc.selected.len() == 1 {
                         let id = *self.doc.selected.iter().next().unwrap();
                         self.doc.objects().get(id - 1).and_then(|object| {
@@ -423,15 +450,19 @@ impl Editor {
                         self.clear_selected();
                         ui.close();
                     }
-                    if ui.button(tr("Select All")).clicked() {
-                        self.doc.selected = self
-                            .doc
-                            .objects()
-                            .iter()
-                            .filter(|o| o.page == self.doc.active_page && o.visible && !o.deleted)
-                            .map(|o| o.id)
-                            .collect();
-                        self.selection_order = self.doc.selected.iter().copied().collect();
+                    let select_all_label = match self.tool {
+                        super::Tool::Point => "Select All Points",
+                        super::Tool::Segment => "Select All Segments",
+                        super::Tool::Ray => "Select All Rays",
+                        super::Tool::Line => "Select All Lines",
+                        super::Tool::Circle => "Select All Circles",
+                        super::Tool::Polygon(_) => "Select All Polygons",
+                        super::Tool::Text => "Select All Text",
+                        super::Tool::Marker => "Select All Markers",
+                        _ => "Select All",
+                    };
+                    if ui.button(tr(select_all_label)).clicked() {
+                        self.select_all_matching_tool();
                         ui.close();
                     }
                     if ui.button(tr("Select Parents")).clicked() {
@@ -594,6 +625,142 @@ impl Editor {
                         }
                     });
 
+                    ui.menu_button(tr("Marker Style"), |ui| {
+                        let marker_ids: Vec<usize> = self.doc.selected.iter().copied().collect();
+                        let seg_markers: Vec<usize> = marker_ids
+                            .iter()
+                            .copied()
+                            .filter(|&id| {
+                                matches!(
+                                    self.doc.objects().get(id.saturating_sub(1)).map(|o| &o.kind),
+                                    Some(Kind::SegmentMarker { .. } | Kind::SegmentArrow { .. })
+                                )
+                            })
+                            .collect();
+                        let angle_markers: Vec<usize> = marker_ids
+                            .iter()
+                            .copied()
+                            .filter(|&id| {
+                                matches!(
+                                    self.doc.objects().get(id.saturating_sub(1)).map(|o| &o.kind),
+                                    Some(Kind::AngleMarker(..))
+                                )
+                            })
+                            .collect();
+                        for (label, style) in [
+                            ("1 Tick Mark", SegmentMarkerStyle::Ticks(1)),
+                            ("2 Tick Marks", SegmentMarkerStyle::Ticks(2)),
+                            ("3 Tick Marks", SegmentMarkerStyle::Ticks(3)),
+                            ("Forward Arrow", SegmentMarkerStyle::ArrowForward),
+                            ("Backward Arrow", SegmentMarkerStyle::ArrowBackward),
+                        ] {
+                            if ui
+                                .add_enabled(!seg_markers.is_empty(), egui::Button::new(tr(label)))
+                                .clicked()
+                            {
+                                for &id in &seg_markers {
+                                    if let Err(error) = self.doc.set_segment_marker_style(id, style) {
+                                        self.status = error;
+                                    }
+                                }
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        for (label, count) in [
+                            ("1 Angle Arc", 1u16),
+                            ("2 Angle Arcs", 2u16),
+                            ("3 Angle Arcs", 3u16),
+                        ] {
+                            if ui
+                                .add_enabled(
+                                    !angle_markers.is_empty(),
+                                    egui::Button::new(tr(label)),
+                                )
+                                .clicked()
+                            {
+                                for &id in &angle_markers {
+                                    if let Err(error) = self.doc.set_angle_marker_count(id, count) {
+                                        self.status = error;
+                                    }
+                                }
+                                ui.close();
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !angle_markers.is_empty(),
+                                egui::Button::new(tr("Toggle Angle Arrow")),
+                            )
+                            .clicked()
+                        {
+                            for &id in &angle_markers {
+                                let current = self.doc.objects()[id - 1]
+                                    .angle_marker_style
+                                    .is_some_and(|s| s.arrow);
+                                if let Err(error) = self.doc.set_angle_marker_arrow(id, !current) {
+                                    self.status = error;
+                                }
+                            }
+                            ui.close();
+                        }
+                    });
+                    ui.separator();
+                    let has_filled = self.doc.selected.iter().any(|&id| {
+                        self.doc
+                            .objects()
+                            .get(id.saturating_sub(1))
+                            .is_some_and(|o| o.kind.is_filled_region() && o.interior_order.is_some())
+                    });
+                    if ui
+                        .add_enabled(has_filled, egui::Button::new(tr("Bring to Front")))
+                        .clicked()
+                    {
+                        self.status = match self.doc.reorder_selected_regions(true) {
+                            Ok(count) => format!("Brought {count} interior(s) to front"),
+                            Err(error) => error,
+                        };
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(has_filled, egui::Button::new(tr("Send to Back")))
+                        .clicked()
+                    {
+                        self.status = match self.doc.reorder_selected_regions(false) {
+                            Ok(count) => format!("Sent {count} interior(s) to back"),
+                            Err(error) => error,
+                        };
+                        ui.close();
+                    }
+                    if ui.button(tr("Increase Resolution")).clicked() {
+                        self.status = match self.doc.adjust_selected_resolution(true) {
+                            Ok(count) => format!("Increased resolution on {count} object(s)"),
+                            Err(error) => error,
+                        };
+                        ui.close();
+                    }
+                    if ui.button(tr("Decrease Resolution")).clicked() {
+                        self.status = match self.doc.adjust_selected_resolution(false) {
+                            Ok(count) => format!("Decreased resolution on {count} object(s)"),
+                            Err(error) => error,
+                        };
+                        ui.close();
+                    }
+                    if ui.button(tr("Increase Iterations")).clicked() {
+                        self.status = match self.doc.adjust_selected_iteration_depth(1) {
+                            Ok(count) => format!("Increased depth on {count} iteration(s)"),
+                            Err(error) => error,
+                        };
+                        ui.close();
+                    }
+                    if ui.button(tr("Decrease Iterations")).clicked() {
+                        self.status = match self.doc.adjust_selected_iteration_depth(-1) {
+                            Ok(count) => format!("Decreased depth on {count} iteration(s)"),
+                            Err(error) => error,
+                        };
+                        ui.close();
+                    }
+
                     ui.separator();
                     if ui.button(tr("Hide Objects")).clicked() {
                         self.doc.set_selected_visibility(false);
@@ -640,6 +807,14 @@ impl Editor {
                             Ok(count) => format!("Updated {count} object label(s)"),
                             Err(error) => error,
                         };
+                        ui.close();
+                    }
+                    if ui.button(tr("Auto-Label Selected")).clicked() {
+                        self.auto_label_selected();
+                        ui.close();
+                    }
+                    if ui.button(tr("Reset Next Label")).clicked() {
+                        self.reset_next_label();
                         ui.close();
                     }
                     let tracing = !self.doc.selected.is_empty()
@@ -779,6 +954,10 @@ impl Editor {
                     }
                     if ui.button(tr("Sector Interior")).clicked() {
                         self.sector_boundary();
+                        ui.close();
+                    }
+                    if ui.button(tr("Arc Segment Interior")).clicked() {
+                        self.circular_segment_boundary();
                         ui.close();
                     }
                     if ui.button(tr("Polygon Interior")).clicked() {

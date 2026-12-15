@@ -176,6 +176,62 @@ impl Editor {
             Err(error) => self.status = error,
         }
     }
+    pub(super) fn circular_segment_boundary(&mut self) {
+        if self.doc.partial_view && self.doc.page_count == 1 {
+            self.status = "Construction on this document cannot be saved safely".into();
+            return;
+        }
+        let [arc] = self.selection_order.as_slice() else {
+            self.status = "Select one arc for the arc segment interior".into();
+            return;
+        };
+        match self.doc.add_circular_segment_boundary(*arc) {
+            Ok(id) => {
+                self.select_only(id);
+                self.status = format!("Constructed arc segment interior {id}");
+            }
+            Err(error) => self.status = error,
+        }
+    }
+    pub(super) fn next_auto_label(&mut self) -> String {
+        let index = self.next_label_index;
+        self.next_label_index += 1;
+        let letter = (b'A' + (index % 26) as u8) as char;
+        let suffix = index / 26;
+        if suffix == 0 {
+            letter.to_string()
+        } else {
+            format!("{letter}[{suffix}]")
+        }
+    }
+    pub(super) fn auto_label_selected(&mut self) {
+        let ids: Vec<usize> = self
+            .selection_order
+            .iter()
+            .copied()
+            .filter(|&id| self.doc.can_edit_geometry_label(id))
+            .collect();
+        if ids.is_empty() {
+            self.status = "Select objects whose labels can be edited".into();
+            return;
+        }
+        let mut count = 0usize;
+        for id in ids {
+            let name = self.next_auto_label();
+            match self.doc.set_object_label(id, &name, true) {
+                Ok(_) => count += 1,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        }
+        self.status = format!("Labeled {count} object(s)");
+    }
+    pub(super) fn reset_next_label(&mut self) {
+        self.next_label_index = 0;
+        self.status = "Reset next label sequence to A".into();
+    }
     pub(super) fn construct_locus(&mut self) {
         let ids = self.selection_order.clone();
         if ids.len() != 2 {
