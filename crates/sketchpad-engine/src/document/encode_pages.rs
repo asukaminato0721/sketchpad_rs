@@ -1,4 +1,8 @@
 use super::embedded_tools::document_record_indices;
+use super::encode::{
+    LabelPlacement, LocalRef, append_framed_group, finish_measurement_group,
+    single_host_measurement_template, styled_object_header,
+};
 use super::kind::{
     is_arc_kind, is_multi_page_addition_kind, is_multi_page_deletion_kind, is_point_kind,
     is_segment_kind, is_straight_kind, polygon_vertex_count_for_encoding, straight_kind_mode,
@@ -345,54 +349,13 @@ impl Document {
         working.original = std::sync::Arc::from(expanded);
         working.encode()
     }
-    fn multi_page_local_reference(
-        &self,
-        page: usize,
-        current_id: usize,
-        reference: usize,
-    ) -> Result<u32, String> {
-        let target = self
-            .objects
-            .get(reference.saturating_sub(1))
-            .ok_or("Missing multi-page construction parent")?;
-        if reference == 0 || reference >= current_id || target.page != page || target.deleted {
-            return Err(
-                "Multi-page construction parent must precede its child on the same page".into(),
-            );
-        }
-        let preceding = self
-            .objects
-            .iter()
-            .take(self.source_count)
-            .filter(|object| object.page == page)
-            .chain(
-                self.objects
-                    .iter()
-                    .skip(self.source_count)
-                    .take_while(|object| object.id < current_id)
-                    .filter(|object| object.page == page),
-            );
-        let ordinal = preceding
-            .enumerate()
-            .find_map(|(index, object)| (object.id == reference).then_some(index + 1))
-            .ok_or("Missing page-local construction parent")?;
-        u32::try_from(ordinal).map_err(|_| "Too many objects on page".into())
-    }
     fn append_multi_page_reference_group(
         groups: &mut Vec<u8>,
         object: &Object,
         code: u16,
-        refs: &[u32],
+        refs: &[LocalRef],
     ) -> Result<(), String> {
-        let mut object_header = header(code);
-        if !object.visible {
-            object_header[2] = 1;
-        }
-        object_header[2] |= u8::from(object.presentation_suppressed) << 1;
-        object_header[4] = u8::from(object.tracing);
-        if let Some(style) = object.visual_style {
-            style_records::set_visual_style(&mut object_header, style)?;
-        }
+        let mut object_header = styled_object_header(code, object, true)?;
         if let Kind::Polygon(vertices) = &object.kind {
             object_header[8..10].copy_from_slice(
                 &polygon_subtype(vertices.len())
@@ -417,24 +380,19 @@ impl Document {
                     .to_le_bytes(),
             );
         }
-        put_record(groups, 0x07d0, &object_header);
-        if is_point_kind(&object.kind)
-            && let Some(label) = &object.label
-        {
-            groups.extend_from_slice(&crate::text_records::encode_point_label_records(label));
-        }
-        let mut references = Vec::with_capacity(4 + refs.len() * 4);
-        references.extend_from_slice(
-            &u32::try_from(refs.len())
-                .map_err(|_| "Too many construction parents")?
-                .to_le_bytes(),
-        );
-        for reference in refs {
-            references.extend_from_slice(&reference.to_le_bytes());
-        }
-        put_record(groups, 0x07d2, &references);
-        put_record(groups, 0x07d7, &[]);
-        Ok(())
+        let placement = if is_point_kind(&object.kind) {
+            LabelPlacement::BeforeRefs
+        } else {
+            LabelPlacement::None
+        };
+        append_framed_group(
+            groups,
+            &object_header,
+            refs,
+            &[],
+            object.label.as_ref(),
+            placement,
+        )
     }
     pub(super) fn encode_multi_page_additions(&self) -> Result<Vec<u8>, String> {
         let original = Self::from_bytes(&self.original, None)?;
@@ -521,12 +479,42 @@ impl Document {
                 .iter()
                 .filter(|object| object.page == page && object.kind.is_measurement())
                 .count();
+            let mut page_ordinals: rustc_hash::FxHashMap<usize, LocalRef> =
+                rustc_hash::FxHashMap::default();
+            for (index, obj) in self
+                .objects
+                .iter()
+                .take(self.source_count)
+                .filter(|object| object.page == page)
+                .chain(new_objects.iter().copied())
+                .enumerate()
+            {
+                let ordinal =
+                    u32::try_from(index + 1).map_err(|_| "Too many objects on page")?;
+                page_ordinals.insert(obj.id, LocalRef::new(ordinal));
+            }
+            let resolve_ref = |current_id: usize, reference: usize| -> Result<LocalRef, String> {
+                let target = self
+                    .objects
+                    .get(reference.saturating_sub(1))
+                    .ok_or("Missing multi-page construction parent")?;
+                if reference == 0 || reference >= current_id || target.page != page || target.deleted {
+                    return Err(
+                        "Multi-page construction parent must precede its child on the same page"
+                            .into(),
+                    );
+                }
+                page_ordinals
+                    .get(&reference)
+                    .copied()
+                    .ok_or_else(|| "Missing page-local construction parent".into())
+            };
             for (added_index, object) in new_objects.into_iter().enumerate() {
                 match &object.kind {
                     Kind::ReferencedText { parents, text } => {
                         let refs = parents
                             .iter()
-                            .map(|id| self.multi_page_local_reference(page, object.id, *id))
+                            .map(|id| resolve_ref(object.id, *id).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
                         groups.extend(super::referenced_captions::encode_group(
                             object, &refs, text,
@@ -548,47 +536,39 @@ impl Document {
                         let refs = definition
                             .native_references()
                             .into_iter()
-                            .map(|id| self.multi_page_local_reference(page, object.id, id))
+                            .map(|id| resolve_ref(object.id, id).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
                         groups.extend(super::coordinate_points::encode_group(
                             object, definition, &refs,
                         )?);
                     }
                     Kind::Colorized(definition) => {
-                        put_record(
+                        let header_bytes = self.colorized_object_header(object, definition)?;
+                        let refs = definition
+                            .native_references()
+                            .into_iter()
+                            .map(|id| resolve_ref(object.id, id))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let payload = definition.native_payload();
+                        append_framed_group(
                             &mut groups,
-                            0x07d0,
-                            &self.colorized_object_header(object, definition)?,
-                        );
-                        let ids = definition.native_references();
-                        let mut refs = (ids.len() as u32).to_le_bytes().to_vec();
-                        for id in ids {
-                            refs.extend_from_slice(
-                                &self
-                                    .multi_page_local_reference(page, object.id, id)?
-                                    .to_le_bytes(),
-                            );
-                        }
-                        put_record(&mut groups, 0x07d2, &refs);
-                        put_record(&mut groups, 0x07d3, &definition.native_payload());
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        put_record(&mut groups, 0x07d7, &[]);
+                            &header_bytes,
+                            &refs,
+                            &[(0x07d3, &payload)],
+                            object.label.as_ref(),
+                            LabelPlacement::AfterExtra,
+                        )?;
                     }
                     Kind::MappedElement(definition) => {
                         let refs = definition
                             .native_references()
                             .into_iter()
-                            .map(|id| self.multi_page_local_reference(page, object.id, id))
+                            .map(|id| resolve_ref(object.id, id))
                             .collect::<Result<Vec<_>, _>>()?;
                         Self::append_multi_page_reference_group(&mut groups, object, 101, &refs)?;
                     }
                     Kind::IterationPointAlias(binding) => {
-                        let reference =
-                            self.multi_page_local_reference(page, object.id, *binding)?;
+                        let reference = resolve_ref(object.id, *binding)?;
                         Self::append_multi_page_reference_group(
                             &mut groups,
                             object,
@@ -600,25 +580,18 @@ impl Document {
                         if !point.x.is_finite() || !point.y.is_finite() {
                             return Err("Multi-page point coordinates must be finite".into());
                         }
-                        let mut object_header = header(0);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        let mut coordinates = Vec::with_capacity(16);
-                        coordinates.extend_from_slice(&point.x.to_le_bytes());
-                        coordinates.extend_from_slice(&point.y.to_le_bytes());
-                        put_record(&mut groups, 0x0899, &coordinates);
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let header_bytes = styled_object_header(0, object, false)?;
+                        let mut coordinates = [0u8; 16];
+                        coordinates[..8].copy_from_slice(&point.x.to_le_bytes());
+                        coordinates[8..].copy_from_slice(&point.y.to_le_bytes());
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[],
+                            &[(0x0899, &coordinates)],
+                            object.label.as_ref(),
+                            LabelPlacement::BeforeRefs,
+                        )?;
                     }
                     Kind::PointOnSegment(host, t)
                     | Kind::PointOnRay(host, t)
@@ -675,25 +648,8 @@ impl Document {
                         {
                             return Err("Invalid point host on this page".into());
                         }
-                        let local_host = self.multi_page_local_reference(page, object.id, *host)?;
-                        let mut object_header = header(15);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        let mut references = Vec::with_capacity(8);
-                        references.extend_from_slice(&1u32.to_le_bytes());
-                        references.extend_from_slice(&local_host.to_le_bytes());
-                        put_record(&mut groups, 0x07d2, &references);
+                        let local_host = resolve_ref(object.id, *host)?;
+                        let header_bytes = styled_object_header(15, object, false)?;
                         let code = match object.kind {
                             Kind::PointOnLine(host, _) => {
                                 super::kind::straight_point_constraint_subtype(
@@ -712,10 +668,16 @@ impl Document {
                             }
                             _ => unreachable!(),
                         };
-                        let mut constraint = vec![15, 0, code, 0];
-                        constraint.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut groups, 0x07d3, &constraint);
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let mut constraint = [15, 0, code, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                        constraint[4..].copy_from_slice(&t.to_le_bytes());
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[local_host],
+                            &[(0x07d3, &constraint)],
+                            object.label.as_ref(),
+                            LabelPlacement::BeforeRefs,
+                        )?;
                     }
                     Kind::PointOnPolygon(host, edge, t) => {
                         let host_object = self
@@ -731,40 +693,29 @@ impl Document {
                         {
                             return Err("Invalid polygon boundary constraint".into());
                         }
-                        let local_host = self.multi_page_local_reference(page, object.id, *host)?;
-                        let mut object_header = header(15);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x7d0, &object_header);
-                        let mut references = 1u32.to_le_bytes().to_vec();
-                        references.extend_from_slice(&local_host.to_le_bytes());
-                        put_record(&mut groups, 0x7d2, &references);
-                        let mut constraint = 15u16.to_le_bytes().to_vec();
-                        constraint.extend_from_slice(
-                            &super::decode::polygon_constraint_subtype(
-                                &self.objects,
-                                &self.original,
-                                *host,
-                                count,
-                            )
-                            .ok_or("Too many polygon vertices")?
-                            .to_le_bytes(),
-                        );
-                        constraint.extend_from_slice(&t.to_le_bytes());
-                        constraint.extend_from_slice(&(*edge as u32).to_le_bytes());
-                        constraint.extend_from_slice(&[255, 255, 0, 0]);
-                        put_record(&mut groups, 0x7d3, &constraint);
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        put_record(&mut groups, 0x7d7, &[]);
+                        let local_host = resolve_ref(object.id, *host)?;
+                        let header_bytes = styled_object_header(15, object, false)?;
+                        let subtype = super::decode::polygon_constraint_subtype(
+                            &self.objects,
+                            &self.original,
+                            *host,
+                            count,
+                        )
+                        .ok_or("Too many polygon vertices")?;
+                        let mut constraint = [0u8; 20];
+                        constraint[0..2].copy_from_slice(&15u16.to_le_bytes());
+                        constraint[2..4].copy_from_slice(&subtype.to_le_bytes());
+                        constraint[4..12].copy_from_slice(&t.to_le_bytes());
+                        constraint[12..16].copy_from_slice(&(*edge as u32).to_le_bytes());
+                        constraint[16..20].copy_from_slice(&[255, 255, 0, 0]);
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[local_host],
+                            &[(0x07d3, &constraint)],
+                            object.label.as_ref(),
+                            LabelPlacement::AfterExtra,
+                        )?;
                     }
                     Kind::PointOnCircle(host, x, y) => {
                         if !x.is_finite() || !y.is_finite() || (x * x + y * y - 1.).abs() > 1e-6 {
@@ -777,30 +728,20 @@ impl Document {
                         if host_object.page != page || !host_object.kind.is_circle() {
                             return Err("Invalid circle host on this page".into());
                         }
-                        let local_host = self.multi_page_local_reference(page, object.id, *host)?;
-                        let mut object_header = header(15);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        let mut references = Vec::with_capacity(8);
-                        references.extend_from_slice(&1u32.to_le_bytes());
-                        references.extend_from_slice(&local_host.to_le_bytes());
-                        put_record(&mut groups, 0x07d2, &references);
-                        let mut constraint = vec![15, 0, 28, 0];
-                        constraint.extend_from_slice(&x.to_le_bytes());
-                        constraint.extend_from_slice(&y.to_le_bytes());
-                        put_record(&mut groups, 0x07d3, &constraint);
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let local_host = resolve_ref(object.id, *host)?;
+                        let header_bytes = styled_object_header(15, object, false)?;
+                        let mut constraint = [0u8; 20];
+                        constraint[..4].copy_from_slice(&[15, 0, 28, 0]);
+                        constraint[4..12].copy_from_slice(&x.to_le_bytes());
+                        constraint[12..20].copy_from_slice(&y.to_le_bytes());
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[local_host],
+                            &[(0x07d3, &constraint)],
+                            object.label.as_ref(),
+                            LabelPlacement::BeforeRefs,
+                        )?;
                     }
                     Kind::Segment(a, b)
                     | Kind::Circle(a, b)
@@ -824,8 +765,8 @@ impl Document {
                                 "Straight object or circle needs two distinct points".into()
                             );
                         }
-                        let first = self.multi_page_local_reference(page, object.id, *a)?;
-                        let second = self.multi_page_local_reference(page, object.id, *b)?;
+                        let first = resolve_ref(object.id, *a)?;
+                        let second = resolve_ref(object.id, *b)?;
                         let code = match object.kind {
                             Kind::Segment(_, _) => 2,
                             Kind::Circle(_, _) => 3,
@@ -833,21 +774,15 @@ impl Document {
                             Kind::Ray(_, _) => 64,
                             _ => unreachable!(),
                         };
-                        let mut object_header = header(code);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        let mut references = Vec::with_capacity(12);
-                        references.extend_from_slice(&2u32.to_le_bytes());
-                        references.extend_from_slice(&first.to_le_bytes());
-                        references.extend_from_slice(&second.to_le_bytes());
-                        put_record(&mut groups, 0x07d2, &references);
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let header_bytes = styled_object_header(code, object, false)?;
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[first, second],
+                            &[],
+                            None,
+                            LabelPlacement::None,
+                        )?;
                     }
                     Kind::SegmentMarker { .. } | Kind::SegmentArrow { .. } => {
                         let (host, parameter, marker_kind, marker_tail) = match object.kind {
@@ -877,23 +812,26 @@ impl Document {
                         {
                             return Err("Invalid segment marker".into());
                         }
-                        let local_host = self.multi_page_local_reference(page, object.id, host)?;
-                        let mut object_header = header(121);
+                        let local_host = resolve_ref(object.id, host)?;
+                        let mut header_bytes = header(121);
                         if !object.visible {
-                            object_header[2] = 1;
+                            header_bytes[2] = 1;
                         }
                         if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
+                            style_records::set_visual_style(&mut header_bytes, style)?;
                         }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        let mut references = 1_u32.to_le_bytes().to_vec();
-                        references.extend_from_slice(&local_host.to_le_bytes());
-                        put_record(&mut groups, 0x07d2, &references);
-                        let mut marker = parameter.to_le_bytes().to_vec();
-                        marker.extend_from_slice(&marker_kind.to_le_bytes());
-                        marker.extend_from_slice(&marker_tail.to_le_bytes());
-                        put_record(&mut groups, 0x090f, &marker);
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let mut marker = [0u8; 16];
+                        marker[0..8].copy_from_slice(&parameter.to_le_bytes());
+                        marker[8..12].copy_from_slice(&marker_kind.to_le_bytes());
+                        marker[12..16].copy_from_slice(&marker_tail.to_le_bytes());
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[local_host],
+                            &[(0x090f, &marker)],
+                            None,
+                            LabelPlacement::None,
+                        )?;
                     }
                     Kind::Midpoint(_, _) | Kind::SegmentMidpoint(_) => {
                         let host = match object.kind {
@@ -910,26 +848,16 @@ impl Document {
                             }
                             _ => unreachable!(),
                         };
-                        let local_host = self.multi_page_local_reference(page, object.id, host)?;
-                        let mut object_header = header(1);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        let mut references = Vec::with_capacity(8);
-                        references.extend_from_slice(&1u32.to_le_bytes());
-                        references.extend_from_slice(&local_host.to_le_bytes());
-                        put_record(&mut groups, 0x07d2, &references);
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let local_host = resolve_ref(object.id, host)?;
+                        let header_bytes = styled_object_header(1, object, false)?;
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[local_host],
+                            &[],
+                            object.label.as_ref(),
+                            LabelPlacement::AfterRefs,
+                        )?;
                     }
                     Kind::CircleBySegment(center, radius) => {
                         if !self
@@ -950,25 +878,17 @@ impl Document {
                                 "Circle by segment needs a point and nonzero segment".into()
                             );
                         }
-                        let local_center =
-                            self.multi_page_local_reference(page, object.id, *center)?;
-                        let local_radius =
-                            self.multi_page_local_reference(page, object.id, *radius)?;
-                        let mut object_header = header(4);
-                        if !object.visible {
-                            object_header[2] = 1;
-                        }
-                        object_header[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut object_header, style)?;
-                        }
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        let mut references = Vec::with_capacity(12);
-                        references.extend_from_slice(&2u32.to_le_bytes());
-                        references.extend_from_slice(&local_center.to_le_bytes());
-                        references.extend_from_slice(&local_radius.to_le_bytes());
-                        put_record(&mut groups, 0x07d2, &references);
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let local_center = resolve_ref(object.id, *center)?;
+                        let local_radius = resolve_ref(object.id, *radius)?;
+                        let header_bytes = styled_object_header(4, object, false)?;
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &[local_center, local_radius],
+                            &[],
+                            None,
+                            LabelPlacement::None,
+                        )?;
                     }
                     Kind::Parallel(point, line) | Kind::Perpendicular(point, line) => {
                         if !self
@@ -983,9 +903,8 @@ impl Document {
                                 "Derived line needs a point and nonzero straight object".into()
                             );
                         }
-                        let local_point =
-                            self.multi_page_local_reference(page, object.id, *point)?;
-                        let local_line = self.multi_page_local_reference(page, object.id, *line)?;
+                        let local_point = resolve_ref(object.id, *point)?;
+                        let local_line = resolve_ref(object.id, *line)?;
                         let code = if matches!(object.kind, Kind::Parallel(_, _)) {
                             6
                         } else {
@@ -1008,34 +927,19 @@ impl Document {
                         ) {
                             return Err("Invalid curve intersection".into());
                         }
-                        let mut h = header(98);
-                        if !object.visible {
-                            h[2] = 1;
-                        }
-                        h[2] |= u8::from(object.presentation_suppressed) << 1;
-                        h[4] = u8::from(object.tracing);
-                        if let Some(style) = object.visual_style {
-                            style_records::set_visual_style(&mut h, style)?;
-                        }
-                        put_record(&mut groups, 0x7d0, &h);
-                        let mut refs = 2u32.to_le_bytes().to_vec();
-                        for id in [*a, *b] {
-                            refs.extend_from_slice(
-                                &self
-                                    .multi_page_local_reference(page, object.id, id)?
-                                    .to_le_bytes(),
-                            );
-                        }
-                        put_record(&mut groups, 0x7d2, &refs);
-                        let mut payload = 98u32.to_le_bytes().to_vec();
-                        payload.extend_from_slice(&branch.to_le_bytes());
-                        put_record(&mut groups, 0x7d3, &payload);
-                        if let Some(label) = &object.label {
-                            groups.extend_from_slice(
-                                &crate::text_records::encode_point_label_records(label),
-                            );
-                        }
-                        put_record(&mut groups, 0x7d7, &[]);
+                        let header_bytes = styled_object_header(98, object, true)?;
+                        let refs = [resolve_ref(object.id, *a)?, resolve_ref(object.id, *b)?];
+                        let mut payload = [0u8; 8];
+                        payload[0..4].copy_from_slice(&98u32.to_le_bytes());
+                        payload[4..8].copy_from_slice(&branch.to_le_bytes());
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &refs,
+                            &[(0x07d3, &payload)],
+                            object.label.as_ref(),
+                            LabelPlacement::AfterExtra,
+                        )?;
                     }
                     Kind::BoundaryIntersection(a, b) => {
                         if !super::boundary_intersection::supported(
@@ -1047,10 +951,7 @@ impl Document {
                         ) {
                             return Err("Invalid polygon boundary intersection".into());
                         }
-                        let refs = [
-                            self.multi_page_local_reference(page, object.id, *a)?,
-                            self.multi_page_local_reference(page, object.id, *b)?,
-                        ];
+                        let refs = [resolve_ref(object.id, *a)?, resolve_ref(object.id, *b)?];
                         Self::append_multi_page_reference_group(&mut groups, object, 93, &refs)?;
                     }
                     Kind::Intersection(a, b)
@@ -1070,11 +971,7 @@ impl Document {
                                         |round| round.kind.is_circle() || is_arc_kind(&round.kind),
                                     ) =>
                             {
-                                if variant == 0 {
-                                    12
-                                } else {
-                                    11
-                                }
+                                if variant == 0 { 12 } else { 11 }
                             }
                             Kind::CircleCircleIntersection(_, _, variant)
                                 if variant <= 1
@@ -1084,25 +981,15 @@ impl Document {
                                         })
                                     }) =>
                             {
-                                if variant == 0 {
-                                    14
-                                } else {
-                                    13
-                                }
+                                if variant == 0 { 14 } else { 13 }
                             }
                             _ => return Err("Intersection needs compatible paths".into()),
                         };
                         if self.position(object.id).is_none() {
                             return Err("Intersection has no finite point".into());
                         }
-                        let local_a = self.multi_page_local_reference(page, object.id, *a)?;
-                        let local_b = self.multi_page_local_reference(page, object.id, *b)?;
-                        Self::append_multi_page_reference_group(
-                            &mut groups,
-                            object,
-                            code,
-                            &[local_a, local_b],
-                        )?;
+                        let refs = [resolve_ref(object.id, *a)?, resolve_ref(object.id, *b)?];
+                        Self::append_multi_page_reference_group(&mut groups, object, code, &refs)?;
                     }
                     Kind::Bisector(a, b, c)
                     | Kind::ThreePointArc(a, b, c)
@@ -1131,9 +1018,9 @@ impl Document {
                             }
                         };
                         let refs = [
-                            self.multi_page_local_reference(page, object.id, *a)?,
-                            self.multi_page_local_reference(page, object.id, *b)?,
-                            self.multi_page_local_reference(page, object.id, *c)?,
+                            resolve_ref(object.id, *a)?,
+                            resolve_ref(object.id, *b)?,
+                            resolve_ref(object.id, *c)?,
                         ];
                         Self::append_multi_page_reference_group(&mut groups, object, code, &refs)?;
                     }
@@ -1151,9 +1038,9 @@ impl Document {
                             return Err("Arc needs a circle and two points on this page".into());
                         }
                         let refs = [
-                            self.multi_page_local_reference(page, object.id, *circle)?,
-                            self.multi_page_local_reference(page, object.id, *start)?,
-                            self.multi_page_local_reference(page, object.id, *end)?,
+                            resolve_ref(object.id, *circle)?,
+                            resolve_ref(object.id, *start)?,
+                            resolve_ref(object.id, *end)?,
                         ];
                         Self::append_multi_page_reference_group(&mut groups, object, 79, &refs)?;
                     }
@@ -1164,12 +1051,17 @@ impl Document {
                         let refs = definition
                             .native_references()
                             .into_iter()
-                            .map(|id| self.multi_page_local_reference(page, object.id, id))
+                            .map(|id| resolve_ref(object.id, id))
                             .collect::<Result<Vec<_>, _>>()?;
-                        Self::append_multi_page_reference_group(&mut groups, object, 102, &refs)?;
-                        groups.truncate(groups.len() - 8);
-                        put_record(&mut groups, 0x0902, definition.range_payload());
-                        put_record(&mut groups, 0x07d7, &[]);
+                        let header_bytes = styled_object_header(102, object, true)?;
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &refs,
+                            &[(0x0902, definition.range_payload())],
+                            None,
+                            LabelPlacement::None,
+                        )?;
                     }
                     Kind::SampledImage(definition) => {
                         if !definition.supported(&self.objects, page, object.id) {
@@ -1178,26 +1070,26 @@ impl Document {
                         let refs = definition
                             .native_references()
                             .into_iter()
-                            .map(|id| self.multi_page_local_reference(page, object.id, id))
+                            .map(|id| resolve_ref(object.id, id))
                             .collect::<Result<Vec<_>, _>>()?;
-                        let mut object_header = header(96);
-                        object_header[2] = u8::from(!object.visible)
+                        let mut header_bytes = header(96);
+                        header_bytes[2] = u8::from(!object.visible)
                             | (u8::from(object.presentation_suppressed) << 1);
-                        object_header[4] = u8::from(object.tracing);
-                        put_record(&mut groups, 0x07d0, &object_header);
-                        let mut references = u32::try_from(refs.len())
-                            .map_err(|_| "Too many sampled picture references")?
-                            .to_le_bytes()
-                            .to_vec();
-                        for id in refs {
-                            references.extend_from_slice(&id.to_le_bytes());
-                        }
-                        put_record(&mut groups, 0x07d2, &references);
-                        let mut constraint = 96u32.to_le_bytes().to_vec();
-                        constraint.extend_from_slice(&definition.resolution().to_le_bytes());
-                        put_record(&mut groups, 0x07d3, &constraint);
-                        put_record(&mut groups, 0x0902, definition.range_payload());
-                        put_record(&mut groups, 0x07d7, &[]);
+                        header_bytes[4] = u8::from(object.tracing);
+                        let mut constraint = [0u8; 12];
+                        constraint[0..4].copy_from_slice(&96u32.to_le_bytes());
+                        constraint[4..12].copy_from_slice(&definition.resolution().to_le_bytes());
+                        append_framed_group(
+                            &mut groups,
+                            &header_bytes,
+                            &refs,
+                            &[
+                                (0x07d3, &constraint),
+                                (0x0902, definition.range_payload()),
+                            ],
+                            None,
+                            LabelPlacement::None,
+                        )?;
                     }
                     Kind::CircleInterior(circle) => {
                         if !super::circle_interior::supported_source(
@@ -1208,8 +1100,7 @@ impl Document {
                         ) {
                             return Err("Circle interior needs a live circle on this page".into());
                         }
-                        let reference =
-                            self.multi_page_local_reference(page, object.id, *circle)?;
+                        let reference = resolve_ref(object.id, *circle)?;
                         Self::append_multi_page_reference_group(
                             &mut groups,
                             object,
@@ -1226,7 +1117,7 @@ impl Document {
                         ) {
                             return Err("Sector needs a live arc on this page".into());
                         }
-                        let reference = self.multi_page_local_reference(page, object.id, *arc)?;
+                        let reference = resolve_ref(object.id, *arc)?;
                         Self::append_multi_page_reference_group(
                             &mut groups,
                             object,
@@ -1243,7 +1134,7 @@ impl Document {
                         ) {
                             return Err("Circular segment needs a live arc on this page".into());
                         }
-                        let reference = self.multi_page_local_reference(page, object.id, *arc)?;
+                        let reference = resolve_ref(object.id, *arc)?;
                         Self::append_multi_page_reference_group(
                             &mut groups,
                             object,
@@ -1266,7 +1157,7 @@ impl Document {
                         }
                         let refs = vertices
                             .iter()
-                            .map(|id| self.multi_page_local_reference(page, object.id, *id))
+                            .map(|id| resolve_ref(object.id, *id))
                             .collect::<Result<Vec<_>, _>>()?;
                         Self::append_multi_page_reference_group(&mut groups, object, 8, &refs)?;
                     }
@@ -1283,59 +1174,41 @@ impl Document {
                             .get(host.saturating_sub(1))
                             .ok_or("Missing measurement host")?
                             .kind;
-                        let template: &[u8] = match &object.kind {
-                            Kind::SegmentLength(_) if is_segment_kind(host_kind) => {
-                                include_bytes!("../../../../assets/length_measurement_group.bin")
-                            }
-                            Kind::PolygonPerimeter(_)
-                                if host_kind.is_polygon()
+                        let valid = match &object.kind {
+                            Kind::SegmentLength(_) => is_segment_kind(host_kind),
+                            Kind::PolygonPerimeter(_) | Kind::PolygonArea(_) => {
+                                host_kind.is_polygon()
                                     || host_kind.is_sector()
-                                    || host_kind.is_circular_segment() =>
-                            {
-                                include_bytes!("../../../../assets/perimeter_measurement_group.bin")
+                                    || host_kind.is_circular_segment()
                             }
-                            Kind::CircleCircumference(_) if host_kind.is_circle() => {
-                                include_bytes!(
-                                    "../../../../assets/circumference_measurement_group.bin"
-                                )
+                            Kind::CircleCircumference(_) | Kind::CircleArea(_) => {
+                                host_kind.is_circle()
                             }
-                            Kind::CircleRadius(_)
-                                if host_kind.is_circle()
+                            Kind::CircleRadius(_) => {
+                                host_kind.is_circle()
                                     || host_kind.is_arc()
-                                    || host_kind.is_sector() =>
-                            {
-                                include_bytes!("../../../../assets/radius_measurement_group.bin")
-                            }
-                            Kind::CircleArea(_) if host_kind.is_circle() => {
-                                include_bytes!("../../../../assets/area_measurement_group.bin")
-                            }
-                            Kind::PolygonArea(_)
-                                if host_kind.is_polygon()
                                     || host_kind.is_sector()
-                                    || host_kind.is_circular_segment() =>
-                            {
-                                include_bytes!("../../../../assets/area_measurement_group.bin")
                             }
-                            Kind::ArcAngle(_) if is_arc_kind(host_kind) => {
-                                include_bytes!("../../../../assets/arc_angle_measurement_group.bin")
-                            }
-                            Kind::ArcLength(_)
-                                if is_arc_kind(host_kind) || host_kind.is_sector() =>
-                            {
-                                include_bytes!(
-                                    "../../../../assets/arc_length_measurement_group.bin"
-                                )
-                            }
-                            _ => return Err("Measurement needs a compatible host".into()),
+                            Kind::ArcAngle(_) => is_arc_kind(host_kind),
+                            Kind::ArcLength(_) => is_arc_kind(host_kind) || host_kind.is_sector(),
+                            _ => false,
                         };
-                        let local_host = self.multi_page_local_reference(page, object.id, *host)?;
+                        if !valid {
+                            return Err("Measurement needs a compatible host".into());
+                        }
+                        let template = single_host_measurement_template(&object.kind)
+                            .ok_or("Measurement needs a compatible host")?;
+                        let local_host = resolve_ref(object.id, *host)?;
                         let mut group = template.to_vec();
                         group[48..52].copy_from_slice(&local_host.to_le_bytes());
-                        Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                        if !object.visible {
-                            group[10] = 1;
-                        }
-                        groups.extend_from_slice(&group);
+                        finish_measurement_group(
+                            &mut groups,
+                            group,
+                            60,
+                            &mut measurement_row,
+                            object.visible,
+                            None,
+                        )?;
                     }
                     Kind::CircleArcLength(circle, start, end) => {
                         let parents = [*circle, *start, *end];
@@ -1354,15 +1227,18 @@ impl Document {
                         }
                         let local_parents = parents
                             .iter()
-                            .map(|parent| self.multi_page_local_reference(page, object.id, *parent))
+                            .map(|parent| resolve_ref(object.id, *parent).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
-                        let (mut group, format_offset) =
+                        let (group, format_offset) =
                             Self::arc_length_measurement_group(&local_parents)?;
-                        Self::place_measurement(&mut group, format_offset, &mut measurement_row)?;
-                        if !object.visible {
-                            group[10] = 1;
-                        }
-                        groups.extend_from_slice(&group);
+                        finish_measurement_group(
+                            &mut groups,
+                            group,
+                            format_offset,
+                            &mut measurement_row,
+                            object.visible,
+                            None,
+                        )?;
                     }
                     Kind::PointDistance(a, b)
                     | Kind::PointLineDistance(a, b)
@@ -1420,13 +1296,11 @@ impl Document {
                         }) {
                             return Err("Measurement needs point parents".into());
                         }
-                        let mut local_parents = Vec::with_capacity(parents.len());
-                        for parent in &parents {
-                            let local =
-                                self.multi_page_local_reference(page, object.id, *parent)?;
-                            local_parents.push(local);
-                        }
-                        let (mut group, format_offset) =
+                        let local_parents = parents
+                            .iter()
+                            .map(|parent| resolve_ref(object.id, *parent).map(LocalRef::raw))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let (group, format_offset) =
                             if matches!(object.kind, Kind::SegmentRatio(_, _)) {
                                 Self::ratio_measurement_group(&local_parents)?
                             } else {
@@ -1437,11 +1311,14 @@ impl Document {
                                 }
                                 (group, format_offset)
                             };
-                        Self::place_measurement(&mut group, format_offset, &mut measurement_row)?;
-                        if !object.visible {
-                            group[10] = 1;
-                        }
-                        groups.extend_from_slice(&group);
+                        finish_measurement_group(
+                            &mut groups,
+                            group,
+                            format_offset,
+                            &mut measurement_row,
+                            object.visible,
+                            None,
+                        )?;
                     }
                     Kind::LinkPageButton {
                         target_page,
@@ -1519,7 +1396,7 @@ impl Document {
                         }
                         let ids = targets
                             .iter()
-                            .map(|&target| self.multi_page_local_reference(page, object.id, target))
+                            .map(|&target| resolve_ref(object.id, target).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
                         let mut group = HideShowButtonGroup::from_original_template_targets(
                             &ids, label, *anchor,
@@ -1557,7 +1434,7 @@ impl Document {
                         }
                         let ids = targets
                             .iter()
-                            .map(|&target| self.multi_page_local_reference(page, object.id, target))
+                            .map(|&target| resolve_ref(object.id, target).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
                         let mut group = AnimationButtonGroup::from_original_template_targets(
                             &ids, label, *anchor,
@@ -1582,9 +1459,7 @@ impl Document {
                         }
                         let ids = functions
                             .iter()
-                            .map(|&function| {
-                                self.multi_page_local_reference(page, object.id, function)
-                            })
+                            .map(|&function| resolve_ref(object.id, function).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
                         let mut group =
                             SoundButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
@@ -1607,8 +1482,8 @@ impl Document {
                             .iter()
                             .map(|&(s, d)| {
                                 Ok((
-                                    self.multi_page_local_reference(page, object.id, s)?,
-                                    self.multi_page_local_reference(page, object.id, d)?,
+                                    resolve_ref(object.id, s)?.raw(),
+                                    resolve_ref(object.id, d)?.raw(),
                                 ))
                             })
                             .collect::<Result<Vec<_>, String>>()?;
@@ -1636,8 +1511,7 @@ impl Document {
                         {
                             return Err("Invalid Scroll point on this page".into());
                         }
-                        let local_target =
-                            self.multi_page_local_reference(page, object.id, *target)?;
+                        let local_target = resolve_ref(object.id, *target)?.raw();
                         let mut group = ScrollButtonGroup::from_original_template(
                             local_target,
                             label,
@@ -1669,7 +1543,7 @@ impl Document {
                         }
                         let ids = targets
                             .iter()
-                            .map(|&target| self.multi_page_local_reference(page, object.id, target))
+                            .map(|&target| resolve_ref(object.id, target).map(LocalRef::raw))
                             .collect::<Result<Vec<_>, _>>()?;
                         let mut group = PresentationButtonGroup::from_original_template_targets(
                             &ids, label, *anchor,

@@ -21,6 +21,140 @@ use crate::{
     text_object, value_equation_records,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LocalRef(u32);
+
+impl LocalRef {
+    #[inline]
+    pub(super) fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    #[inline]
+    pub(super) fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub(super) fn to_le_bytes(self) -> [u8; 4] {
+        self.0.to_le_bytes()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LabelPlacement {
+    None,
+    BeforeRefs,
+    AfterRefs,
+    AfterExtra,
+}
+
+pub(super) fn styled_object_header(
+    code: u16,
+    object: &Object,
+    include_suppressed: bool,
+) -> Result<[u8; 28], String> {
+    let mut h = header(code);
+    h[2] = u8::from(!object.visible)
+        | if include_suppressed {
+            u8::from(object.presentation_suppressed) << 1
+        } else {
+            0
+        };
+    h[4] = u8::from(object.tracing);
+    if let Some(style) = object.visual_style {
+        crate::style_records::set_visual_style(&mut h, style)?;
+    }
+    Ok(h)
+}
+
+pub(super) fn append_framed_group(
+    out: &mut Vec<u8>,
+    header_bytes: &[u8],
+    refs: &[LocalRef],
+    extra: &[(u32, &[u8])],
+    label: Option<&crate::text_records::LabelAux>,
+    label_placement: LabelPlacement,
+) -> Result<(), String> {
+    put_record(out, 0x07d0, header_bytes);
+    if label_placement == LabelPlacement::BeforeRefs
+        && let Some(label) = label
+    {
+        out.extend_from_slice(&crate::text_records::encode_point_label_records(label));
+    }
+    if !refs.is_empty() {
+        let count = u32::try_from(refs.len()).map_err(|_| "Too many construction parents")?;
+        let mut ref_bytes = Vec::with_capacity(4 + refs.len() * 4);
+        ref_bytes.extend_from_slice(&count.to_le_bytes());
+        for r in refs {
+            ref_bytes.extend_from_slice(&r.to_le_bytes());
+        }
+        put_record(out, 0x07d2, &ref_bytes);
+    }
+    if label_placement == LabelPlacement::AfterRefs
+        && let Some(label) = label
+    {
+        out.extend_from_slice(&crate::text_records::encode_point_label_records(label));
+    }
+    for &(kind, payload) in extra {
+        put_record(out, kind, payload);
+    }
+    if label_placement == LabelPlacement::AfterExtra
+        && let Some(label) = label
+    {
+        out.extend_from_slice(&crate::text_records::encode_point_label_records(label));
+    }
+    put_record(out, 0x07d7, &[]);
+    Ok(())
+}
+
+pub(super) fn single_host_measurement_template(kind: &Kind) -> Option<&'static [u8]> {
+    Some(match kind {
+        Kind::SegmentLength(_) => {
+            include_bytes!("../../../../assets/length_measurement_group.bin").as_slice()
+        }
+        Kind::PolygonPerimeter(_) => {
+            include_bytes!("../../../../assets/perimeter_measurement_group.bin").as_slice()
+        }
+        Kind::CircleCircumference(_) => {
+            include_bytes!("../../../../assets/circumference_measurement_group.bin").as_slice()
+        }
+        Kind::CircleRadius(_) => {
+            include_bytes!("../../../../assets/radius_measurement_group.bin").as_slice()
+        }
+        Kind::CircleArea(_) | Kind::PolygonArea(_) => {
+            include_bytes!("../../../../assets/area_measurement_group.bin").as_slice()
+        }
+        Kind::ArcAngle(_) => {
+            include_bytes!("../../../../assets/arc_angle_measurement_group.bin").as_slice()
+        }
+        Kind::ArcLength(_) => {
+            include_bytes!("../../../../assets/arc_length_measurement_group.bin").as_slice()
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn finish_measurement_group(
+    out: &mut Vec<u8>,
+    mut group: Vec<u8>,
+    format_offset: usize,
+    measurement_row: &mut usize,
+    visible: bool,
+    label: Option<&crate::text_records::LabelAux>,
+) -> Result<(), String> {
+    Document::place_measurement(&mut group, format_offset, measurement_row)?;
+    if !visible {
+        group[10] = 1;
+    }
+    if let Some(label) = label {
+        out.extend_from_slice(&Document::caption_group_with_label(&group, Some(label))?);
+    } else {
+        out.extend_from_slice(&group);
+    }
+    Ok(())
+}
+
 impl Document {
     pub(super) fn caption_group_with_label(
         group: &[u8],
@@ -29,17 +163,16 @@ impl Document {
         let Some(label) = label else {
             return Ok(group.to_vec());
         };
-        let mut framed = b"GSP4".to_vec();
-        framed.extend_from_slice(group);
-        let entries = records(&framed)?;
+        let entries =
+            sketchpad_format::records_from(group, 0).map_err(|error| error.to_string())?;
         let font = entries
             .iter()
             .find(|r| r.kind == 0x07d8)
             .ok_or("Caption is missing its font reference")?;
-        let mut encoded = Vec::new();
-        encoded.extend_from_slice(&group[..font.start - 4]);
+        let mut encoded = Vec::with_capacity(group.len() + label.payload().len() + 12);
+        encoded.extend_from_slice(&group[..font.start]);
         put_record(&mut encoded, 0x07d5, label.payload());
-        encoded.extend_from_slice(&group[font.start - 4..]);
+        encoded.extend_from_slice(&group[font.start..]);
         Ok(encoded)
     }
 
@@ -387,10 +520,15 @@ impl Document {
             };
             out[format.data.start..format.data.start + 4].copy_from_slice(&axis.to_le_bytes());
         }
-        for object in self.objects.iter().take(self.source_count) {
-            let Kind::PathLiteralPoint(_, value) = object.kind else {
-                continue;
-            };
+        for (object, value) in self
+            .objects
+            .iter()
+            .take(self.source_count)
+            .filter_map(|object| match object.kind {
+                Kind::PathLiteralPoint(_, value) => Some((object, value)),
+                _ => None,
+            })
+        {
             let header = object
                 .header_offset
                 .ok_or("Missing literal axis point header")?;
@@ -450,1614 +588,12 @@ impl Document {
             .filter(|o| !o.deleted && o.kind.is_measurement())
             .count();
         for o in self.objects.iter().skip(self.source_count) {
-            if o.deleted {
-                // Keep one framed slot for compact_deleted's ID mapping, but
-                // never evaluate a removed construction or its deleted sources.
-                // This empty group is discarded before the bytes are returned.
-                put_record(&mut added, 0x07d0, &header(0));
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::CoordinatePoint(definition) = &o.kind {
-                let refs = definition
-                    .native_references()
-                    .into_iter()
-                    .map(|id| id as u32)
-                    .collect::<Vec<_>>();
-                added.extend(super::coordinate_points::encode_group(
-                    o, definition, &refs,
-                )?);
-                continue;
-            }
-            if let Kind::ReferencedText { parents, text } = &o.kind {
-                let refs = parents
-                    .iter()
-                    .map(|id| u32::try_from(*id).map_err(|_| "Caption reference is too large"))
-                    .collect::<Result<Vec<_>, _>>()?;
-                added.extend(super::referenced_captions::encode_group(o, &refs, text));
-                continue;
-            }
-            if let Kind::Colorized(ref definition) = o.kind {
-                put_record(
-                    &mut added,
-                    0x07d0,
-                    &self.colorized_object_header(o, definition)?,
-                );
-                let ids = definition.native_references();
-                let mut refs = (ids.len() as u32).to_le_bytes().to_vec();
-                for id in ids {
-                    refs.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &refs);
-                put_record(&mut added, 0x07d3, &definition.native_payload());
-                if let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::MappedElement(ref definition) = o.kind {
-                let mut h = header(101);
-                h[2] = u8::from(!o.visible) | (u8::from(o.presentation_suppressed) << 1);
-                h[4] = u8::from(o.tracing);
-                if let Some(style) = o.visual_style {
-                    crate::style_records::set_visual_style(&mut h, style)?;
-                }
-                put_record(&mut added, 0x07d0, &h);
-                let ids = definition.native_references();
-                let mut refs = (ids.len() as u32).to_le_bytes().to_vec();
-                for id in ids {
-                    refs.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &refs);
-                if let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::MappedPointIteration {
-                ref seeds,
-                ref branches,
-                ref carried,
-                depth,
-                ..
-            } = o.kind
-            {
-                let mut header =
-                    *include_bytes!("../../../../assets/mapped_point_iteration_header.bin");
-                header[..2].copy_from_slice(
-                    &(if matches!(depth, IterationDepth::Fixed(_)) {
-                        76u16
-                    } else {
-                        89u16
-                    })
-                    .to_le_bytes(),
-                );
-                if !o.visible {
-                    header[2] |= 1;
-                }
-                put_record(&mut added, 0x07d0, &header);
-                let mut ids = Vec::new();
-                if let IterationDepth::Value(id) = depth {
-                    ids.push(id);
-                }
-                ids.extend(seeds);
-                ids.extend(branches.iter().flatten());
-                ids.extend(carried);
-                let mut refs = (ids.len() as u32).to_le_bytes().to_vec();
-                for id in ids {
-                    refs.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &refs);
-                let mut definition =
-                    *include_bytes!("../../../../assets/mapped_point_iteration_definition.bin");
-                definition[4..6].copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
-                definition[6..8].copy_from_slice(&(seeds.len() as u16).to_le_bytes());
-                definition[8..12].copy_from_slice(&(branches.len() as u32).to_le_bytes());
-                definition[16..20].copy_from_slice(
-                    &self
-                        .mapped_iteration_depth(depth)
-                        .unwrap_or(0)
-                        .to_le_bytes(),
-                );
-                put_record(&mut added, 0x090a, &definition);
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::BranchingPolygonIteration {
-                seed,
-                first,
-                second,
-                polygon,
-                ref segments,
-                depth,
-            } = o.kind
-            {
-                let template =
-                    include_bytes!("../../../../assets/branch_polygon_iteration_group.bin");
-                let mut header = template[8..36].to_vec();
-                header[..2].copy_from_slice(
-                    &(if matches!(depth, IterationDepth::Fixed(_)) {
-                        76u16
-                    } else {
-                        89u16
-                    })
-                    .to_le_bytes(),
-                );
-                if !o.visible {
-                    header[2] |= 1;
-                }
-                put_record(&mut added, 0x07d0, &header);
-                let mut ids = vec![];
-                if let IterationDepth::Value(id) = depth {
-                    ids.push(id);
-                }
-                ids.extend([seed, first, second, second, first, polygon]);
-                ids.extend(segments);
-                let mut refs = (ids.len() as u32).to_le_bytes().to_vec();
-                for id in ids {
-                    refs.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &refs);
-                let mut definition = template[96..120].to_vec();
-                definition[4..6].copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
-                definition[16..20].copy_from_slice(
-                    &self
-                        .numeric_iteration_depth(depth)
-                        .unwrap_or(0)
-                        .to_le_bytes(),
-                );
-                put_record(&mut added, 0x090a, &definition);
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::PointParameterIteration(
-                seed,
-                parameter,
-                image,
-                calculation,
-                label,
-                depth,
-            ) = o.kind
-            {
-                let (mut group, shift) = match depth {
-                    IterationDepth::Fixed(_) => (
-                        include_bytes!("../../../../assets/point_parameter_iteration_group.bin")
-                            .to_vec(),
-                        0,
-                    ),
-                    IterationDepth::Value(id) => {
-                        let mut group = include_bytes!(
-                            "../../../../assets/point_parameter_iteration_parameter_depth_group.bin"
-                        )
-                        .to_vec();
-                        group[48..52].copy_from_slice(&(id as u32).to_le_bytes());
-                        (group, 4)
-                    }
-                };
-                for (offset, id) in [
-                    (48, seed),
-                    (52, parameter),
-                    (56, image),
-                    (60, calculation),
-                    (64, calculation),
-                    (68, image),
-                    (72, label),
-                ] {
-                    group[offset + shift..offset + shift + 4]
-                        .copy_from_slice(&(id as u32).to_le_bytes());
-                }
-                let cached_depth = self.numeric_iteration_depth(depth).unwrap_or(0);
-                group[88 + shift..90 + shift]
-                    .copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
-                group[100 + shift..104 + shift].copy_from_slice(&cached_depth.to_le_bytes());
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::IterationValues(iteration, ref values) = o.kind {
-                let template =
-                    include_bytes!("../../../../assets/point_parameter_iteration_values_group.bin");
-                let mut group = Vec::new();
-                let mut h: [u8; 28] = template[8..36].try_into().unwrap();
-                h[2] = u8::from(!o.visible) | (u8::from(o.presentation_suppressed) << 1);
-                put_record(&mut group, 0x07d0, &h);
-                let mut references = Vec::with_capacity(8 + values.len() * 4);
-                references.extend_from_slice(&((values.len() + 1) as u32).to_le_bytes());
-                references.extend_from_slice(&(iteration as u32).to_le_bytes());
-                for value in values {
-                    references.extend_from_slice(&(*value as u32).to_le_bytes());
-                }
-                put_record(&mut group, 0x07d2, &references);
-                let mut placement: [u8; 28] = template[64..92].try_into().unwrap();
-                let anchor = o.measurement_anchor.unwrap_or((23, 193));
-                placement[12..14].copy_from_slice(&anchor.0.to_le_bytes());
-                placement[14..16].copy_from_slice(&anchor.1.to_le_bytes());
-                put_record(&mut group, 0x090d, &placement);
-                put_record(&mut group, 0x07d8, &0u16.to_le_bytes());
-                put_record(&mut group, 0x07d7, &[]);
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::PointNumericLabel(point, value) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/point_numeric_label_group.bin");
-                group[48..52].copy_from_slice(&(point as u32).to_le_bytes());
-                group[52..56].copy_from_slice(&(value as u32).to_le_bytes());
-                group[108..110].copy_from_slice(&0u16.to_le_bytes());
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::PointReferencedText {
-                point,
-                source,
-                ref text,
-            } = o.kind
-            {
-                let mut group = super::referenced_captions::encode_group(
-                    o,
-                    &[point as u32, source as u32],
-                    text,
-                );
-                group[8..10].copy_from_slice(&90u16.to_le_bytes());
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::RayIteration(seed, image, ray, parameter) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/ray_iteration_group.bin");
-                group[48..52].copy_from_slice(&(parameter as u32).to_le_bytes());
-                group[52..56].copy_from_slice(&(seed as u32).to_le_bytes());
-                group[56..60].copy_from_slice(&(image as u32).to_le_bytes());
-                group[60..64].copy_from_slice(&(image as u32).to_le_bytes());
-                group[64..68].copy_from_slice(&(ray as u32).to_le_bytes());
-                group[92..96].copy_from_slice(
-                    &self
-                        .iteration_depth_value(parameter)
-                        .unwrap_or(0)
-                        .to_le_bytes(),
-                );
-                group[80..82].copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::SegmentIteration(seed, image, segment, depth)
-            | Kind::CircleIteration(seed, image, segment, depth) = o.kind
-            {
-                let (mut group, shift) = match depth {
-                    IterationDepth::Fixed(_) => (
-                        include_bytes!("../../../../assets/segment_iteration_group.bin").to_vec(),
-                        0,
-                    ),
-                    IterationDepth::Value(id) => {
-                        let mut group = include_bytes!(
-                            "../../../../assets/segment_value_depth_iteration_group.bin"
-                        )
-                        .to_vec();
-                        group[48..52].copy_from_slice(&(id as u32).to_le_bytes());
-                        (group, 4)
-                    }
-                };
-                for (offset, id) in [(48, seed), (52, image), (56, image), (60, segment)] {
-                    group[offset + shift..offset + shift + 4]
-                        .copy_from_slice(&(id as u32).to_le_bytes());
-                }
-                group[88 + shift..92 + shift].copy_from_slice(
-                    &self
-                        .numeric_iteration_depth(depth)
-                        .unwrap_or(0)
-                        .to_le_bytes(),
-                );
-                group[76 + shift..78 + shift]
-                    .copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::PointIteration(seed, image, depth) = o.kind {
-                let (mut group, shift) = match depth {
-                    IterationDepth::Fixed(_) => (
-                        include_bytes!("../../../../assets/point_iteration_group.bin").to_vec(),
-                        0,
-                    ),
-                    IterationDepth::Value(id) => {
-                        let mut group = include_bytes!(
-                            "../../../../assets/point_value_depth_iteration_group.bin"
-                        )
-                        .to_vec();
-                        group[48..52].copy_from_slice(&(id as u32).to_le_bytes());
-                        (group, 4)
-                    }
-                };
-                for (offset, id) in [(48, seed), (52, image), (56, image)] {
-                    group[offset + shift..offset + shift + 4]
-                        .copy_from_slice(&(id as u32).to_le_bytes());
-                }
-                group[84 + shift..88 + shift].copy_from_slice(
-                    &self
-                        .numeric_iteration_depth(depth)
-                        .unwrap_or(0)
-                        .to_le_bytes(),
-                );
-                group[72 + shift..74 + shift]
-                    .copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::IterationBinding(image, iteration) = o.kind {
-                let mut group = self.iteration_binding_template(image, iteration).to_vec();
-                group[48..52].copy_from_slice(&(image as u32).to_le_bytes());
-                group[52..56].copy_from_slice(&(iteration as u32).to_le_bytes());
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::CroppedImage { source, polygon } = o.kind {
-                let Kind::Image { png, .. } = &self.objects[source - 1].kind else {
-                    return Err("Cropped picture source is not a picture".into());
-                };
-                let dimensions = ImageFile::png_size(png)?;
-                let mut group = ImageFile::cropped_picture_group(
-                    u32::try_from(source).map_err(|_| "Picture reference is too large")?,
-                    u32::try_from(polygon).map_err(|_| "Polygon reference is too large")?,
-                    dimensions,
-                )?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::Image { png, placement } = &o.kind {
-                let resource_id = u16::try_from(picture_resources.len())
-                    .map_err(|_| "Too many picture resources")?;
-                let (mut group, resource) = match placement {
-                    ImagePlacement::Independent(transform) => {
-                        let picture = ImageFile::independent_from_png(png, *transform)?;
-                        (
-                            picture.picture_group().to_vec(),
-                            picture.resource_record().to_vec(),
-                        )
-                    }
-                    ImagePlacement::Point { anchor, relative } => ImageFile::point_from_png(
-                        png,
-                        u32::try_from(*anchor).map_err(|_| "Picture reference is too large")?,
-                        *relative,
-                        resource_id,
-                    )?,
-                    ImagePlacement::Parallelogram {
-                        top_left,
-                        bottom_right,
-                        bottom_left,
-                    } => ImageFile::parallelogram_from_png(
-                        png,
-                        u32::try_from(*top_left).map_err(|_| "Picture reference is too large")?,
-                        u32::try_from(*bottom_right)
-                            .map_err(|_| "Picture reference is too large")?,
-                        u32::try_from(*bottom_left)
-                            .map_err(|_| "Picture reference is too large")?,
-                    )?,
-                    _ => return Err("Adding this attached picture is not supported".into()),
-                };
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                picture_resources.push(resource);
-                continue;
-            }
-            if let Kind::PlainText { text, rect } = &o.kind {
-                let mut group = if let Some(template) = &o.rich_text_override {
-                    template.encode_group(text, *rect)?
-                } else {
-                    text_object::encode_plain_text_group(text, *rect)?
-                };
-                group = Self::caption_group_with_label(&group, o.label.as_ref())?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::Parameter(group) = &o.kind {
-                let mut bytes = group.as_bytes().to_vec();
-                bytes[10] = (bytes[10] & !1) | u8::from(!o.visible);
-                added.extend_from_slice(&bytes);
-                continue;
-            }
-            if let Kind::Calculation(group) = &o.kind {
-                let mut bytes = group.as_bytes().to_vec();
-                bytes[10] = (bytes[10] & !1) | u8::from(!o.visible);
-                added.extend_from_slice(&bytes);
-                continue;
-            }
-            if let Kind::LengthPairCalculation(first, second, group) = &o.kind {
-                let mut bytes = group
-                    .remap_sources(*first as u32, *second as u32)?
-                    .as_bytes()
-                    .to_vec();
-                bytes[10] = (bytes[10] & !1) | u8::from(!o.visible);
-                added.extend_from_slice(&bytes);
-                continue;
-            }
-            if let Kind::MeasuredCalculation(source, group) = &o.kind {
-                let mut bytes = group
-                    .remap_source(u32::try_from(*source).map_err(|_| "Invalid measurement ID")?)?
-                    .as_bytes()
-                    .to_vec();
-                bytes[10] = (bytes[10] & !1) | u8::from(!o.visible);
-                added.extend_from_slice(&bytes);
-                continue;
-            }
-            if let Kind::ParameterCalculation(source, group) = &o.kind {
-                let ids = calculation_source_ids(*source, group)
-                    .into_iter()
-                    .map(|id| id as u32)
-                    .collect::<Vec<_>>();
-                let mut bytes = group.remap_sources(&ids)?.as_bytes().to_vec();
-                bytes[10] = (bytes[10] & !1) | u8::from(!o.visible);
-                added.extend_from_slice(&bytes);
-                continue;
-            }
-            if let Kind::ValueTable(_, group)
-            | Kind::ValueTablePair(_, _, group)
-            | Kind::DataTable(_, group) = &o.kind
-            {
-                let mut bytes = group.as_bytes().to_vec();
-                bytes[10] = (bytes[10] & !1) | u8::from(!o.visible);
-                added.extend_from_slice(&bytes);
-                continue;
-            }
-            if let Kind::HideShowButton {
-                targets,
-                action,
-                options,
-                caption_flags,
-                label,
-                anchor,
-            } = &o.kind
-            {
-                let ids = targets
-                    .iter()
-                    .map(|&target| target as u32)
-                    .collect::<Vec<_>>();
-                let mut group =
-                    HideShowButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
-                group.set_action(*action);
-                group.set_options(*options);
-                group.set_caption_flags(*caption_flags)?;
-                group.set_hidden(!o.visible);
-                group.set_presentation_suppressed(o.presentation_suppressed);
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Kind::AnimationButton {
-                targets,
-                label,
-                anchor,
-                settings,
-            } = &o.kind
-            {
-                let ids = targets
-                    .iter()
-                    .map(|&target| target as u32)
-                    .collect::<Vec<_>>();
-                let mut group =
-                    AnimationButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
-                group.set_hidden(!o.visible);
-                group.set_settings_list(settings)?;
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Kind::SoundButton {
-                functions,
-                label,
-                anchor,
-            } = &o.kind
-            {
-                let ids = functions
-                    .iter()
-                    .map(|&function| function as u32)
-                    .collect::<Vec<_>>();
-                let mut group =
-                    SoundButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
-                group.set_hidden(!o.visible);
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Kind::MovementButton {
-                pairs,
-                speed,
-                follow,
-                label,
-                anchor,
-            } = &o.kind
-            {
-                let mut group = MovementButtonGroup::from_original_template_pairs(
-                    &pairs
-                        .iter()
-                        .map(|&(source, destination)| (source as u32, destination as u32))
-                        .collect::<Vec<_>>(),
-                    label,
-                    *anchor,
-                )?;
-                group.set_speed(*speed);
-                group.set_follows_destination(*follow);
-                group.set_hidden(!o.visible);
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Kind::ScrollButton {
-                target,
-                placement,
-                label,
-                anchor,
-            } = &o.kind
-            {
-                let mut group =
-                    ScrollButtonGroup::from_original_template(*target as u32, label, *anchor)?;
-                group.set_placement(*placement);
-                group.set_hidden(!o.visible);
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Kind::PresentationButton {
-                targets,
-                mode,
-                options,
-                label,
-                anchor,
-            } = &o.kind
-            {
-                let ids = targets
-                    .iter()
-                    .map(|&target| target as u32)
-                    .collect::<Vec<_>>();
-                let mut group =
-                    PresentationButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
-                group.set_options(*mode, *options);
-                group.set_hidden(!o.visible);
-                group.set_presentation_suppressed(o.presentation_suppressed);
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Kind::LinkUrlButton { url, label, anchor } = &o.kind {
-                let mut group = LinkUrlButtonGroup::from_original_template(url, label, *anchor)?;
-                let index = self.objects[..o.id - 1]
-                    .iter()
-                    .filter(|object| !object.deleted)
-                    .count();
-                group.set_page_object_index(index)?;
-                group.set_hidden(!o.visible);
-                added.extend_from_slice(&group.encode());
-                continue;
-            }
-            if let Some(group) = self.graph_template_group(o)? {
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::DataFunction {
-                source,
-                frame,
-                smoothing,
-            } = o.kind
-            {
-                let mut group =
-                    super::data_function::data_function_group(source, frame, smoothing)?;
-                if let Some(anchor) = o.function_anchor {
-                    function_records::set_group_expression_anchor(&mut group, anchor)?;
-                }
-                if let Some(name) = &o.function_name {
-                    function_records::set_group_definition_name(&mut group, name)?;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::FunctionDefinition(expression) = &o.kind {
-                let mut group = function_records::encode_definition_group(expression)?;
-                if let Some(anchor) = o.function_anchor {
-                    function_records::set_group_expression_anchor(&mut group, anchor)?;
-                }
-                if let Some(name) = &o.function_name {
-                    function_records::set_group_definition_name(&mut group, name)?;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::ReferencedFunction(sources, expression) = &o.kind {
-                let mut group =
-                    function_records::encode_referenced_definition_group(sources, expression)?;
-                // Native's template uses a later style in its own drawing namespace.
-                // Newly authored formulas use this drawing's existing default style.
-                let mut font_probe = b"GSP4".to_vec();
-                font_probe.extend_from_slice(&group);
-                let font = records(&font_probe)?
-                    .into_iter()
-                    .find(|r| r.kind == 0x07d8 && r.data.len() == 2)
-                    .ok_or("Missing function text style")?;
-                group[font.data.start - 4..font.data.end - 4].copy_from_slice(&0_u16.to_le_bytes());
-
-                if let Some(anchor) = o.function_anchor {
-                    function_records::set_group_expression_anchor(&mut group, anchor)?;
-                }
-                if let Some(name) = &o.function_name {
-                    function_records::set_group_definition_name(&mut group, name)?;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::DerivativeFunction(sources, expression) = &o.kind {
-                let mut group = function_records::encode_derivative_group(sources, expression)?;
-                if let Some(anchor) = o.function_anchor {
-                    function_records::set_group_expression_anchor(&mut group, anchor)?;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::FunctionPlot(definition, frame, min, max, samples, mode) = o.kind {
-                let expression = self
-                    .function_expression(definition)
-                    .ok_or("Invalid function definition")?;
-                let mut group = function_records::encode_plot_group_with_range(
-                    expression,
-                    definition,
-                    frame,
-                    function_records::PlotSettings {
-                        min,
-                        max,
-                        samples,
-                        presentation: o.plot_presentation.unwrap_or_default(),
-                    },
-                    mode,
-                )?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::ParametricPlot(x, y, frame, min, max, samples, mode) = o.kind {
-                let mut group = function_records::encode_parametric_plot_group(
-                    x,
-                    y,
-                    frame,
-                    function_records::PlotSettings {
-                        min,
-                        max,
-                        samples,
-                        presentation: o.plot_presentation.unwrap_or_default(),
-                    },
-                    mode == PlotPointsMode::Polar,
-                )?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::NumericCoordinatePoint(x, y, frame, mode) = o.kind {
-                // Native PlotXY has only its point header and three references.
-                let mut point_header = [
-                    if mode == PlotPointsMode::Polar {
-                        70
-                    } else {
-                        69
-                    },
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    56,
-                    0,
-                    33,
-                    2,
-                    255,
-                    0,
-                    0,
-                    0,
-                    255,
-                    255,
-                    81,
-                    92,
-                    193,
-                    189,
-                    240,
-                    255,
-                    0,
-                    0,
-                    0,
-                    0,
-                ];
-                if !o.visible {
-                    point_header[2] |= 1;
-                }
-                put_record(&mut added, 0x07d0, &point_header);
-                let mut refs = 3_u32.to_le_bytes().to_vec();
-                for id in [x, y, frame] {
-                    refs.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &refs);
-                if let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::PlottedPoint(frame, mode, stored) = o.kind {
-                let mut group =
-                    plot_points_records::encode_frame_point_group(frame as u32, mode, stored)?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                if let Some(label) = &o.label {
-                    let end = group.len() - 8;
-                    group.splice(
-                        end..end,
-                        crate::text_records::encode_point_label_records(label),
-                    );
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::PathValuePoint(source, axis) = o.kind {
-                let mut group = plot_axis_records::encode_group([source as u32, axis as u32])?;
-                group[12] = u8::from(o.tracing);
-                if let Some(style) = o.visual_style {
-                    crate::style_records::set_visual_style(&mut group[8..36], style)?;
-                }
-                if o.presentation_suppressed {
-                    group[10] |= 2;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                if let Some(label) = &o.label {
-                    let labels = crate::text_records::encode_point_label_records(label);
-                    group.splice(56..56, labels);
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::PathLiteralPoint(axis, value) = o.kind {
-                let mut group = plot_axis_records::encode_literal_group(axis as u32, value)?;
-                group[12] = u8::from(o.tracing);
-                if let Some(style) = o.visual_style {
-                    crate::style_records::set_visual_style(&mut group[8..36], style)?;
-                }
-                if o.presentation_suppressed {
-                    group[10] |= 2;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                if let Some(label) = &o.label {
-                    let labels = crate::text_records::encode_point_label_records(label);
-                    group.splice(72..72, labels);
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            if let Kind::SampledMapped(ref definition) = o.kind {
-                let mut h = header(102);
-                if !o.visible {
-                    h[2] |= 1;
-                }
-                put_record(&mut added, 0x07d0, &h);
-                let refs = definition.native_references();
-                let mut references = (refs.len() as u32).to_le_bytes().to_vec();
-                for id in refs {
-                    references.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &references);
-                put_record(&mut added, 0x0902, definition.range_payload());
-                if let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::SampledImage(ref definition) = o.kind {
-                if !definition.supported(&self.objects, o.page, o.id) {
-                    return Err("Invalid sampled picture source roles".into());
-                }
-                let mut h = header(96);
-                h[2] = u8::from(!o.visible) | (u8::from(o.presentation_suppressed) << 1);
-                h[4] = u8::from(o.tracing);
-                put_record(&mut added, 0x07d0, &h);
-                let refs = definition.native_references();
-                let mut references = u32::try_from(refs.len())
-                    .map_err(|_| "Too many sampled picture references")?
-                    .to_le_bytes()
-                    .to_vec();
-                for id in refs {
-                    references.extend_from_slice(
-                        &u32::try_from(id)
-                            .map_err(|_| "Sampled picture reference is too large")?
-                            .to_le_bytes(),
-                    );
-                }
-                put_record(&mut added, 0x07d2, &references);
-                let mut constraint = 96u32.to_le_bytes().to_vec();
-                constraint.extend_from_slice(&definition.resolution().to_le_bytes());
-                put_record(&mut added, 0x07d3, &constraint);
-                put_record(&mut added, 0x0902, definition.range_payload());
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::ParameterLocus(ref refs, min, max, samples) = o.kind {
-                let target = *refs.first().ok_or("Parameter locus has no target")?;
-                let subtype = super::kind::parameter_locus_subtype(&self.objects, target)
-                    .ok_or("Unsupported parameter locus target")?;
-                let mut h = [
-                    97,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    6,
-                    0,
-                    subtype as u8,
-                    0,
-                    34,
-                    1,
-                    128,
-                    0,
-                    0,
-                    0,
-                    255,
-                    255,
-                    81,
-                    92,
-                    193,
-                    189,
-                    240,
-                    255,
-                    0,
-                    0,
-                    0,
-                    0,
-                ];
-                if !o.visible {
-                    h[2] |= 1;
-                }
-                put_record(&mut added, 0x07d0, &h);
-                let mut references = (refs.len() as u32).to_le_bytes().to_vec();
-                for &id in refs {
-                    references.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &references);
-                let mut range = min.to_le_bytes().to_vec();
-                range.extend_from_slice(&max.to_le_bytes());
-                range.extend_from_slice(&samples.to_le_bytes());
-                range.extend_from_slice(&[
-                    4, 0, 3, 0, 0, 0, 0, 0, 36, 98, 92, 1, 1, 0, 0, 0, 0, 0, 0, 0,
-                ]);
-                let driver = *refs.get(1).ok_or("Parameter locus has no driver")?;
-                let profile = super::kind::parameter_locus_driver_profile(&self.objects, driver)
-                    .ok_or("Parameter locus has no supported numeric driver")?;
-                range[32..36].copy_from_slice(&profile.tag().to_le_bytes());
-                put_record(&mut added, 0x0902, &range);
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::Locus(ref refs, samples) = o.kind {
-                let mut h = [
-                    35, 0, 0, 0, 0, 0, 6, 0, 42, 0, 0x22, 1, 0x80, 0, 0, 0, 0xff, 0xff, 0x39, 0x20,
-                    0xc1, 0xbd, 0xf0, 0xff, 0, 0, 0, 0,
-                ];
-                let target = *refs.first().ok_or("Locus has no traced object")?;
-                let target_kind = &self
-                    .objects
-                    .get(target.saturating_sub(1))
-                    .ok_or("Missing locus target")?
-                    .kind;
-                let straight_target = is_locus_straight_kind(target_kind);
-                let curved_target = target_kind.is_circle()
-                    || is_arc_kind(target_kind)
-                    || super::kind::is_locus_curve_collection(&self.objects, target);
-                let polygon_target = is_locus_polygon_kind(target_kind);
-                if polygon_target {
-                    h[8] = 43;
-                    h[10] = 0x21;
-                    h[12..16].copy_from_slice(&[0xff, 0xb2, 0x66, 0]);
-                    h[17] = 0x7f;
-                    let flavor = target_kind
-                        .transform_definition()
-                        .filter(|definition| definition.element() == ElementType::Polygon)
-                        .map(|definition| definition.wire_flavor());
-                    match flavor {
-                        Some(NativeTransformFlavor::FixedPolar) => {
-                            h[18..20].copy_from_slice(&[0xf0, 0x3f]);
-                        }
-                        Some(NativeTransformFlavor::FixedCartesian) => {
-                            h[18..20].copy_from_slice(&[0, 0x40]);
-                        }
-                        _ => {}
-                    }
-                    let rank = if matches!(
-                        flavor,
-                        Some(
-                            NativeTransformFlavor::Vector
-                                | NativeTransformFlavor::FixedPolar
-                                | NativeTransformFlavor::FixedCartesian
-                        )
-                    ) {
-                        2u32
-                    } else {
-                        1u32
-                    };
-                    h[20..24].copy_from_slice(&rank.to_le_bytes());
-                } else if straight_target || curved_target {
-                    h[8] = 43;
-                    h[12..16].copy_from_slice(if curved_target {
-                        &[0x66, 0xb2, 0x66, 0]
-                    } else {
-                        &[0x66, 0x66, 0xb2, 0]
-                    });
-                }
-                if !o.visible {
-                    h[2] = 1;
-                }
-                put_record(&mut added, 0x07d0, &h);
-                let mut references = Vec::with_capacity(4 + refs.len() * 4);
-                references.extend_from_slice(&(refs.len() as u32).to_le_bytes());
-                for &id in refs {
-                    references.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &references);
-                let path = *refs.get(1).ok_or("Locus has no path")?;
-                let driver = *refs.get(2).ok_or("Locus has no moving point")?;
-                let (_, closure) =
-                    super::locus::locus_driver_range_info_for_path(&self.objects, driver, path)
-                        .ok_or("Unsupported locus moving point")?;
-                let [minimum, maximum] = self
-                    .locus_sampling_interval(o.id)
-                    .ok_or("Invalid locus interval")?;
-                let mut range = Vec::with_capacity(40);
-                range.extend_from_slice(&minimum.to_le_bytes());
-                range.extend_from_slice(&maximum.to_le_bytes());
-                range.extend_from_slice(&samples.to_le_bytes());
-                range.extend_from_slice(&[
-                    4,
-                    0,
-                    closure as u8,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    if straight_target || curved_target || polygon_target {
-                        0
-                    } else {
-                        1
-                    },
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                ]);
-                put_record(&mut added, 0x0902, &range);
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::SlopeMeasurement(line, frame) = o.kind {
-                let mut group = graph::slope_measurement_group(line, frame)?;
-                Self::place_measurement(&mut group, 64, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::CoordinateMeasurement {
-                kind,
-                first,
-                second,
-                frame,
-            } = o.kind
-            {
-                let mut refs = vec![u32::try_from(first).map_err(|_| "Too many objects")?];
-                if let Some(second) = second {
-                    refs.push(u32::try_from(second).map_err(|_| "Too many objects")?);
-                }
-                refs.push(u32::try_from(frame).map_err(|_| "Too many objects")?);
-                let mut group = coordinate_measure_records::encode_group(kind, &refs)?;
-                if kind == CoordinateMeasureKind::Coordinates {
-                    let name = self
-                        .coordinate_point_name(first)
-                        .ok_or("Missing coordinate point")?;
-                    coordinate_measure_records::set_coordinates_name(&mut group, &name)?;
-                }
-                let format_offset = if second.is_some() { 68 } else { 64 };
-                Self::place_measurement(&mut group, format_offset, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::ValueEquation {
-                kind,
-                first,
-                second,
-            } = o.kind
-            {
-                let references = [
-                    u32::try_from(first).map_err(|_| "Too many objects")?,
-                    u32::try_from(second).map_err(|_| "Too many objects")?,
-                ];
-                let mut group = if kind == ValueEquationKind::PointValue
-                    && self
-                        .objects
-                        .get(second.saturating_sub(1))
-                        .is_some_and(|object| {
-                            matches!(
-                                straight_kind_mode(&object.kind),
-                                Some(LineMode::Ray | LineMode::Line)
-                            )
-                        }) {
-                    value_equation_records::encode_straight_point_value_group(references)?
-                } else if kind == ValueEquationKind::PointValue
-                    && matches!(
-                        self.objects
-                            .get(second.saturating_sub(1))
-                            .map(|object| &object.kind),
-                        Some(Kind::CenterArc(..))
-                    )
-                {
-                    value_equation_records::encode_circle_arc_point_value_group(references)?
-                } else if kind == ValueEquationKind::PointValue
-                    && matches!(
-                        self.objects
-                            .get(second.saturating_sub(1))
-                            .map(|object| &object.kind),
-                        Some(
-                            Kind::ThreePointArc(_, _, _)
-                                | Kind::ArcOnCircle(_, _, _)
-                                | Kind::CenterArc(_, _, _)
-                        )
-                    )
-                {
-                    let Some(crate::value_equation_records::EquationValue::PointValue(parameter)) =
-                        self.value_equation_value(o.id)
-                    else {
-                        return Err("Value of Point requires a defined arc parameter".into());
-                    };
-                    value_equation_records::encode_arc_point_value_group(
-                        references,
-                        matches!(self.objects[second - 1].kind, Kind::ThreePointArc(_, _, _)),
-                        parameter,
-                    )?
-                } else {
-                    value_equation_records::encode_group(kind, references)?
-                };
-                if kind == ValueEquationKind::PointValue {
-                    Self::place_measurement(&mut group, 64, &mut measurement_row)?;
-                }
-                if !o.visible {
-                    group[10] |= 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::SegmentLength(segment) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/length_measurement_group.bin");
-                group[48..52].copy_from_slice(&(segment as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::PointDistance(a, b) | Kind::PointLineDistance(a, b) = o.kind {
-                let mut group = if matches!(o.kind, Kind::PointLineDistance(_, _)) {
-                    *include_bytes!("../../../../assets/point_line_distance_measurement_group.bin")
-                } else {
-                    *include_bytes!("../../../../assets/distance_measurement_group.bin")
-                };
-                group[48..52].copy_from_slice(&(a as u32).to_le_bytes());
-                group[52..56].copy_from_slice(&(b as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 64, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::SegmentRatio(a, b) | Kind::PointRatio(a, b, _) = o.kind {
-                let references = match o.kind {
-                    Kind::SegmentRatio(_, _) => vec![a as u32, b as u32],
-                    Kind::PointRatio(_, _, c) => vec![a as u32, b as u32, c as u32],
-                    _ => unreachable!(),
-                };
-                let (mut group, format_offset) = Self::ratio_measurement_group(&references)?;
-                Self::place_measurement(&mut group, format_offset, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::PolygonPerimeter(polygon) = o.kind {
-                let mut group =
-                    *include_bytes!("../../../../assets/perimeter_measurement_group.bin");
-                group[48..52].copy_from_slice(&(polygon as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::CircleCircumference(circle) = o.kind {
-                let mut group =
-                    *include_bytes!("../../../../assets/circumference_measurement_group.bin");
-                group[48..52].copy_from_slice(&(circle as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::CircleRadius(circle) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/radius_measurement_group.bin");
-                group[48..52].copy_from_slice(&(circle as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::CircleArea(circle) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/area_measurement_group.bin");
-                group[48..52].copy_from_slice(&(circle as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::PolygonArea(polygon) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/area_measurement_group.bin");
-                group[48..52].copy_from_slice(&(polygon as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::ArcAngle(arc) = o.kind {
-                let mut group =
-                    *include_bytes!("../../../../assets/arc_angle_measurement_group.bin");
-                group[48..52].copy_from_slice(&(arc as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::ArcLength(arc) | Kind::CircleArcLength(arc, _, _) = o.kind {
-                let references = match o.kind {
-                    Kind::ArcLength(_) => vec![arc as u32],
-                    Kind::CircleArcLength(_, start, end) => {
-                        vec![arc as u32, start as u32, end as u32]
-                    }
-                    _ => unreachable!(),
-                };
-                let (mut group, format_offset) = Self::arc_length_measurement_group(&references)?;
-                Self::place_measurement(&mut group, format_offset, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::PolarAngleValue(a, b, c)
-            | Kind::VertexAngleValue(a, b, c)
-            | Kind::SignedAngleValue(a, b, c)
-            | Kind::AngleMarker(a, b, c, _) = o.kind
-            {
-                let code = match o.kind {
-                    Kind::SignedAngleValue(..) => 114,
-                    Kind::PolarAngleValue(..) => 115,
-                    Kind::VertexAngleValue(..) => 116,
-                    _ => 113,
-                };
-                let mut h = header(code);
-                if !o.visible {
-                    h[2] |= 1;
-                }
-                if let Some(style) = o.visual_style {
-                    crate::style_records::set_visual_style(&mut h, style)?;
-                }
-                let presentation = o.angle_marker_style.unwrap();
-                h[16..18].copy_from_slice(&presentation.opacity.to_le_bytes());
-                put_record(&mut added, 0x07d0, &h);
-                let mut refs = 3_u32.to_le_bytes().to_vec();
-                for id in [a, b, c] {
-                    refs.extend_from_slice(&(id as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x07d2, &refs);
-                let mut marker = [1, 0, 1, 0, 0, 0, 0, 0, 254, 254, 254, 0];
-                if let Kind::AngleMarker(_, _, _, style) = o.kind {
-                    marker[..2].copy_from_slice(&style.to_le_bytes());
-                }
-                marker[2..4].copy_from_slice(&u16::from(presentation.arrow).to_le_bytes());
-                put_record(&mut added, 0x090e, &marker);
-                if let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            let segment_marker = match o.kind {
-                Kind::SegmentMarker {
-                    host,
-                    parameter,
-                    count,
-                } => Some((host, parameter, u32::from(count), 1_u32)),
-                Kind::SegmentArrow {
-                    host,
-                    parameter,
-                    forward,
-                } => Some((host, parameter, 0x0001_0001, u32::from(forward))),
-                _ => None,
-            };
-            if let Some((host, parameter, marker_kind, marker_tail)) = segment_marker {
-                if !parameter.is_finite()
-                    || !(0.0..=1.0).contains(&parameter)
-                    || !matches!(marker_kind, 1..=3 | 0x0001_0001)
-                    || !self
-                        .objects
-                        .get(host.saturating_sub(1))
-                        .is_some_and(|parent| {
-                            !parent.deleted
-                                && parent.page == o.page
-                                && super::kind::is_segment_kind(&parent.kind)
-                        })
-                {
-                    return Err("Invalid segment marker".into());
-                }
-                let mut h = header(121);
-                if !o.visible {
-                    h[2] |= 1;
-                }
-                if let Some(style) = o.visual_style {
-                    crate::style_records::set_visual_style(&mut h, style)?;
-                }
-                put_record(&mut added, 0x07d0, &h);
-                let mut refs = 1_u32.to_le_bytes().to_vec();
-                refs.extend_from_slice(&(host as u32).to_le_bytes());
-                put_record(&mut added, 0x07d2, &refs);
-                let mut marker = parameter.to_le_bytes().to_vec();
-                marker.extend_from_slice(&marker_kind.to_le_bytes());
-                marker.extend_from_slice(&marker_tail.to_le_bytes());
-                put_record(&mut added, 0x090f, &marker);
-                put_record(&mut added, 0x07d7, &[]);
-                continue;
-            }
-            if let Kind::NumericAlias {
-                source,
-                unit: crate::table_records::NumericUnit::Degrees,
-            } = o.kind
-            {
-                let mut group =
-                    include_bytes!("../../../../assets/angle_measurement_group.bin").to_vec();
-                group[8..10].copy_from_slice(&120_u16.to_le_bytes());
-                group[36..40].copy_from_slice(&8_u32.to_le_bytes());
-                group[44..48].copy_from_slice(&1_u32.to_le_bytes());
-                group[48..52].copy_from_slice(&(source as u32).to_le_bytes());
-                group.drain(52..60);
-                Self::place_measurement(&mut group, 60, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if let Kind::AngleMeasurement(a, b, c) = o.kind {
-                let mut group = *include_bytes!("../../../../assets/angle_measurement_group.bin");
-                group[48..52].copy_from_slice(&(a as u32).to_le_bytes());
-                group[52..56].copy_from_slice(&(b as u32).to_le_bytes());
-                group[56..60].copy_from_slice(&(c as u32).to_le_bytes());
-                Self::place_measurement(&mut group, 68, &mut measurement_row)?;
-                if !o.visible {
-                    group[10] = 1;
-                }
-                added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
-                continue;
-            }
-            if matches!(o.kind, Kind::TransformedCroppedImage(..)) {
-                return Err("Adding a transformed cropped picture is not supported".into());
-            }
-            if let Some(definition) = o.kind.transform_definition() {
-                use super::transform_wire::{PolygonWire, TransformWirePresentation};
-                let polygon = if definition.element() == ElementType::Polygon {
-                    Some(PolygonWire {
-                        vertex_count: polygon_vertex_count_for_encoding(
-                            &self.objects,
-                            definition.source(),
-                        )
-                        .ok_or("Interior transform requires a supported polygon source")?,
-                        interior_order: o.interior_order.ok_or("Missing polygon drawing order")?,
-                        vector_locus_target: definition.wire_flavor()
-                            == NativeTransformFlavor::Vector
-                            && self.objects.iter().any(|candidate| {
-                                !candidate.deleted
-                                    && matches!(&candidate.kind,
-                                    Kind::Locus(refs, _) if refs.first() == Some(&o.id))
-                            }),
-                    })
-                } else {
-                    None
-                };
-                let mut group = super::transform_wire::encode_group(
-                    &definition,
-                    TransformWirePresentation {
-                        visible: o.visible,
-                        label: o.label.as_ref(),
-                        polygon,
-                        region_order: if matches!(
-                            definition.element(),
-                            ElementType::Sector | ElementType::CircularSegment | ElementType::Disk
-                        ) {
-                            Some(o.interior_order.ok_or("Missing region drawing order")?)
-                        } else {
-                            None
-                        },
-                        visual_style: o.visual_style,
-                    },
-                )?;
-                if o.presentation_suppressed {
-                    group[10] |= 2;
-                }
-                added.extend_from_slice(&group);
-                continue;
-            }
-            let (code, refs): (u16, Vec<usize>) = match o.kind {
-                Kind::IterationPointAlias(binding) => (88, vec![binding]),
-                Kind::Free(_) => (0, vec![]),
-                Kind::PointOnSegment(host, _)
-                | Kind::PointOnRay(host, _)
-                | Kind::PointOnLine(host, _)
-                | Kind::PointOnCircle(host, _, _)
-                | Kind::PointOnArc(host, _)
-                | Kind::PointOnSector(host, _)
-                | Kind::PointOnCircularSegment(host, _)
-                | Kind::PointOnCurve(host, _)
-                | Kind::PointOnPolygon(host, _, _) => (15, vec![host]),
-                Kind::Midpoint(_, _) => (
-                    1,
-                    vec![
-                        o.midpoint_host
-                            .ok_or("Midpoint requires an existing segment")?,
-                    ],
-                ),
-                Kind::SegmentMidpoint(host) => (1, vec![host]),
-                Kind::Segment(a, b) => (2, vec![a, b]),
-                Kind::Circle(a, b) => (3, vec![a, b]),
-                Kind::CircleBySegment(a, b) => (4, vec![a, b]),
-                Kind::Polygon(ref vertices) => (8, vertices.clone()),
-                Kind::Perpendicular(a, b) => (5, vec![a, b]),
-                Kind::Parallel(a, b) => (6, vec![a, b]),
-                Kind::Bisector(a, b, c) => (7, vec![a, b, c]),
-                Kind::Intersection(a, b) => (9, vec![a, b]),
-                Kind::CurveIntersection(a, b, _) => (98, vec![a, b]),
-                Kind::BoundaryIntersection(a, b) => (93, vec![a, b]),
-                Kind::LineCircleIntersection(a, b, variant) => {
-                    (if variant == 0 { 12 } else { 11 }, vec![a, b])
-                }
-                Kind::CircleCircleIntersection(a, b, variant) => {
-                    (if variant == 0 { 14 } else { 13 }, vec![a, b])
-                }
-                Kind::Line(a, b) => (63, vec![a, b]),
-                Kind::Ray(a, b) => (64, vec![a, b]),
-                Kind::ThreePointArc(a, b, c) => (81, vec![a, b, c]),
-                Kind::ArcOnCircle(a, b, c) => (79, vec![a, b, c]),
-                Kind::CenterArc(a, b, c) => (80, vec![a, b, c]),
-                Kind::SectorBoundary(arc) => (82, vec![arc]),
-                Kind::CircularSegmentBoundary(arc) => (83, vec![arc]),
-                Kind::CircleInterior(circle) => (10, vec![circle]),
-                _ => return Err("Unsupported new object".into()),
-            };
-            let mut h = header(code);
-            if let Kind::Polygon(ref vertices) = o.kind {
-                h[8..10].copy_from_slice(
-                    &polygon_subtype(vertices.len())
-                        .ok_or("Polygon has too many vertices")?
-                        .to_le_bytes(),
-                );
-            }
-            if !o.visible {
-                h[2] = 1;
-            }
-            if o.presentation_suppressed {
-                h[2] |= 2;
-            }
-            if o.kind.is_filled_region() {
-                h[20..24].copy_from_slice(
-                    &o.interior_order
-                        .ok_or("Missing polygon drawing order")?
-                        .to_le_bytes(),
-                );
-            }
-            put_record(&mut added, 0x7d0, &h);
-            let label_after_references = matches!(
-                o.kind,
-                Kind::IterationPointAlias(..)
-                    | Kind::Midpoint(..)
-                    | Kind::SegmentMidpoint(..)
-                    | Kind::Intersection(..)
-                    | Kind::BoundaryIntersection(..)
-                    | Kind::LineCircleIntersection(..)
-                    | Kind::CircleCircleIntersection(..)
-            ) || is_straight_kind(&o.kind)
-                || o.kind.is_circle()
-                || is_arc_kind(&o.kind);
-            let label_after_constraint = matches!(
-                o.kind,
-                Kind::CurveIntersection(..)
-                    | Kind::PointOnSegment(..)
-                    | Kind::PointOnRay(..)
-                    | Kind::PointOnLine(..)
-                    | Kind::PointOnCircle(..)
-                    | Kind::PointOnArc(..)
-                    | Kind::PointOnSector(..)
-                    | Kind::PointOnCircularSegment(..)
-                    | Kind::PointOnCurve(..)
-                    | Kind::PointOnPolygon(..)
-            );
-            if !label_after_constraint
-                && !label_after_references
-                && let Some(label) = &o.label
-            {
-                added.extend_from_slice(&crate::text_records::encode_point_label_records(label));
-            }
-            if let Kind::Free(p) = o.kind {
-                let mut pair = Vec::new();
-                pair.extend_from_slice(&p.x.to_le_bytes());
-                pair.extend_from_slice(&p.y.to_le_bytes());
-                put_record(&mut added, 0x899, &pair);
-            } else {
-                let mut idx = Vec::new();
-                idx.extend_from_slice(&(refs.len() as u32).to_le_bytes());
-                for r in refs {
-                    idx.extend_from_slice(&(r as u32).to_le_bytes());
-                }
-                put_record(&mut added, 0x7d2, &idx);
-                if label_after_references && let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-                match o.kind {
-                    Kind::CurveIntersection(_, _, branch) => {
-                        let mut payload = 98u32.to_le_bytes().to_vec();
-                        payload.extend_from_slice(&branch.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnSegment(_, t) => {
-                        let mut payload = vec![15, 0, 14, 0];
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnRay(host, t) | Kind::PointOnLine(host, t) => {
-                        let code = super::kind::straight_point_constraint_subtype(
-                            &self.objects[host - 1].kind,
-                        )
-                        .ok_or("Invalid straight-point host")?;
-                        let mut payload = vec![15, 0, code, 0];
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnCurve(host, t) => {
-                        let subtype =
-                            super::curve_points::free_constraint_subtype(&self.objects, host)
-                                .ok_or("Invalid curve-point host")?;
-                        let mut payload = vec![15, 0, subtype, 0];
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnSector(_, t) => {
-                        let mut payload = vec![15, 0, 68, 0];
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnCircularSegment(_, t) => {
-                        let mut payload = vec![15, 0, 69, 0];
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnArc(_, t) => {
-                        let mut payload = vec![15, 0, 67, 0];
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnPolygon(host, edge, t) => {
-                        let count = polygon_vertex_count_for_encoding(&self.objects, host)
-                            .ok_or("Missing polygon boundary host")?;
-                        let subtype = super::decode::polygon_constraint_subtype(
-                            &self.objects,
-                            &self.original,
-                            host,
-                            count,
-                        )
-                        .ok_or("Too many polygon vertices")?;
-                        let mut payload = 15u16.to_le_bytes().to_vec();
-                        payload.extend_from_slice(&subtype.to_le_bytes());
-                        payload.extend_from_slice(&t.to_le_bytes());
-                        payload.extend_from_slice(&(edge as u32).to_le_bytes());
-                        payload.extend_from_slice(&[255, 255, 0, 0]);
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    Kind::PointOnCircle(_, x, y) => {
-                        let mut payload = vec![15, 0, 28, 0];
-                        payload.extend_from_slice(&x.to_le_bytes());
-                        payload.extend_from_slice(&y.to_le_bytes());
-                        put_record(&mut added, 0x7d3, &payload);
-                    }
-                    _ => {}
-                }
-                if label_after_constraint && let Some(label) = &o.label {
-                    added
-                        .extend_from_slice(&crate::text_records::encode_point_label_records(label));
-                }
-            }
-            put_record(&mut added, 0x7d7, &[]);
+            self.encode_added_object(o, &mut added, &mut picture_resources, &mut measurement_row)?;
         }
-        let mut framed_groups = b"GSP4".to_vec();
-        framed_groups.extend_from_slice(&added);
         let added_headers: Vec<_> = if added.is_empty() {
             Vec::new()
         } else {
-            records(&framed_groups)?
+            sketchpad_format::records_from(&added, 0).map_err(|error| error.to_string())?
         }
         .into_iter()
         .filter(|record| record.kind == 0x07d0)
@@ -2069,7 +605,7 @@ impl Document {
             return Err("New object group count mismatch".into());
         }
         for (record, object) in added_headers.iter().zip(added_objects) {
-            let flags = &mut added[record.data.start - 4 + 2];
+            let flags = &mut added[record.data.start + 2];
             *flags = (*flags & !3)
                 | u8::from(!object.visible)
                 | (u8::from(object.presentation_suppressed) << 1);
@@ -2117,9 +653,9 @@ impl Document {
             }
         }
         let mut out = self.patch_marked_coordinate_link(out)?;
-        records(&out)?;
+        let out_records = records(&out)?;
         if !picture_resources.is_empty() {
-            let resource_at = records(&out)?
+            let resource_at = out_records
                 .iter()
                 .find(|record| record.kind == 0x03ef)
                 .ok_or("Missing picture resource section")?
@@ -2136,4 +672,1425 @@ impl Document {
         )?)?;
         self.patch_last_moved_marker(out)
     }
+
+    fn encode_added_object(
+        &self,
+        o: &Object,
+        added: &mut Vec<u8>,
+        picture_resources: &mut Vec<Vec<u8>>,
+        measurement_row: &mut usize,
+    ) -> Result<(), String> {
+        let local_refs = |ids: &[usize]| -> Vec<LocalRef> {
+            ids.iter().map(|&id| LocalRef::new(id as u32)).collect()
+        };
+        if o.deleted {
+            // Keep one framed slot for compact_deleted's ID mapping, but
+            // never evaluate a removed construction or its deleted sources.
+            // This empty group is discarded before the bytes are returned.
+            return append_framed_group(added, &header(0), &[], &[], None, LabelPlacement::None);
+        }
+        if let Kind::CoordinatePoint(definition) = &o.kind {
+            let refs = definition
+                .native_references()
+                .into_iter()
+                .map(|id| id as u32)
+                .collect::<Vec<_>>();
+            added.extend(super::coordinate_points::encode_group(
+                o, definition, &refs,
+            )?);
+            return Ok(());
+        }
+        if let Kind::ReferencedText { parents, text } = &o.kind {
+            let refs = parents
+                .iter()
+                .map(|id| u32::try_from(*id).map_err(|_| "Caption reference is too large"))
+                .collect::<Result<Vec<_>, _>>()?;
+            added.extend(super::referenced_captions::encode_group(o, &refs, text));
+            return Ok(());
+        }
+        if let Kind::Colorized(ref definition) = o.kind {
+            let refs = local_refs(&definition.native_references());
+            let payload = definition.native_payload();
+            return append_framed_group(
+                added,
+                &self.colorized_object_header(o, definition)?,
+                &refs,
+                &[(0x07d3, &payload)],
+                o.label.as_ref(),
+                LabelPlacement::AfterExtra,
+            );
+        }
+        if let Kind::MappedElement(ref definition) = o.kind {
+            let refs = local_refs(&definition.native_references());
+            return append_framed_group(
+                added,
+                &styled_object_header(101, o, true)?,
+                &refs,
+                &[],
+                o.label.as_ref(),
+                LabelPlacement::AfterRefs,
+            );
+        }
+        if let Kind::MappedPointIteration {
+            ref seeds,
+            ref branches,
+            ref carried,
+            depth,
+            ..
+        } = o.kind
+        {
+            let mut h = *include_bytes!("../../../../assets/mapped_point_iteration_header.bin");
+            h[..2].copy_from_slice(
+                &(if matches!(depth, IterationDepth::Fixed(_)) {
+                    76u16
+                } else {
+                    89u16
+                })
+                .to_le_bytes(),
+            );
+            if !o.visible {
+                h[2] |= 1;
+            }
+            let mut ids = Vec::new();
+            if let IterationDepth::Value(id) = depth {
+                ids.push(id);
+            }
+            ids.extend(seeds);
+            ids.extend(branches.iter().flatten());
+            ids.extend(carried);
+            let mut definition =
+                *include_bytes!("../../../../assets/mapped_point_iteration_definition.bin");
+            definition[4..6].copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
+            definition[6..8].copy_from_slice(&(seeds.len() as u16).to_le_bytes());
+            definition[8..12].copy_from_slice(&(branches.len() as u32).to_le_bytes());
+            definition[16..20].copy_from_slice(
+                &self
+                    .mapped_iteration_depth(depth)
+                    .unwrap_or(0)
+                    .to_le_bytes(),
+            );
+            return append_framed_group(
+                added,
+                &h,
+                &local_refs(&ids),
+                &[(0x090a, &definition)],
+                None,
+                LabelPlacement::None,
+            );
+        }
+        if let Kind::BranchingPolygonIteration {
+            seed,
+            first,
+            second,
+            polygon,
+            ref segments,
+            depth,
+        } = o.kind
+        {
+            let template = include_bytes!("../../../../assets/branch_polygon_iteration_group.bin");
+            let mut h = template[8..36].to_vec();
+            h[..2].copy_from_slice(
+                &(if matches!(depth, IterationDepth::Fixed(_)) {
+                    76u16
+                } else {
+                    89u16
+                })
+                .to_le_bytes(),
+            );
+            if !o.visible {
+                h[2] |= 1;
+            }
+            let mut ids = Vec::new();
+            if let IterationDepth::Value(id) = depth {
+                ids.push(id);
+            }
+            ids.extend([seed, first, second, second, first, polygon]);
+            ids.extend(segments);
+            let mut definition = template[96..120].to_vec();
+            definition[4..6].copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
+            definition[16..20].copy_from_slice(
+                &self
+                    .numeric_iteration_depth(depth)
+                    .unwrap_or(0)
+                    .to_le_bytes(),
+            );
+            return append_framed_group(
+                added,
+                &h,
+                &local_refs(&ids),
+                &[(0x090a, &definition)],
+                None,
+                LabelPlacement::None,
+            );
+        }
+        if let Kind::PointParameterIteration(
+            seed,
+            parameter,
+            image,
+            calculation,
+            label,
+            depth,
+        ) = o.kind
+        {
+            let (mut group, shift) = match depth {
+                IterationDepth::Fixed(_) => (
+                    include_bytes!("../../../../assets/point_parameter_iteration_group.bin")
+                        .to_vec(),
+                    0,
+                ),
+                IterationDepth::Value(id) => {
+                    let mut group = include_bytes!(
+                        "../../../../assets/point_parameter_iteration_parameter_depth_group.bin"
+                    )
+                    .to_vec();
+                    group[48..52].copy_from_slice(&(id as u32).to_le_bytes());
+                    (group, 4)
+                }
+            };
+            for (offset, id) in [
+                (48, seed),
+                (52, parameter),
+                (56, image),
+                (60, calculation),
+                (64, calculation),
+                (68, image),
+                (72, label),
+            ] {
+                group[offset + shift..offset + shift + 4]
+                    .copy_from_slice(&(id as u32).to_le_bytes());
+            }
+            let cached_depth = self.numeric_iteration_depth(depth).unwrap_or(0);
+            group[88 + shift..90 + shift]
+                .copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
+            group[100 + shift..104 + shift].copy_from_slice(&cached_depth.to_le_bytes());
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::IterationValues(iteration, ref values) = o.kind {
+            let template =
+                include_bytes!("../../../../assets/point_parameter_iteration_values_group.bin");
+            let mut h: [u8; 28] = template[8..36].try_into().unwrap();
+            h[2] = u8::from(!o.visible) | (u8::from(o.presentation_suppressed) << 1);
+            let mut refs = Vec::with_capacity(values.len() + 1);
+            refs.push(LocalRef::new(iteration as u32));
+            refs.extend(values.iter().map(|&value| LocalRef::new(value as u32)));
+            let mut placement: [u8; 28] = template[64..92].try_into().unwrap();
+            let anchor = o.measurement_anchor.unwrap_or((23, 193));
+            placement[12..14].copy_from_slice(&anchor.0.to_le_bytes());
+            placement[14..16].copy_from_slice(&anchor.1.to_le_bytes());
+            let mut group = Vec::new();
+            append_framed_group(
+                &mut group,
+                &h,
+                &refs,
+                &[(0x090d, &placement), (0x07d8, &0u16.to_le_bytes())],
+                None,
+                LabelPlacement::None,
+            )?;
+            added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
+            return Ok(());
+        }
+        if let Kind::PointNumericLabel(point, value) = o.kind {
+            let mut group = *include_bytes!("../../../../assets/point_numeric_label_group.bin");
+            group[48..52].copy_from_slice(&(point as u32).to_le_bytes());
+            group[52..56].copy_from_slice(&(value as u32).to_le_bytes());
+            group[108..110].copy_from_slice(&0u16.to_le_bytes());
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
+            return Ok(());
+        }
+        if let Kind::PointReferencedText {
+            point,
+            source,
+            ref text,
+        } = o.kind
+        {
+            let mut group = super::referenced_captions::encode_group(
+                o,
+                &[point as u32, source as u32],
+                text,
+            );
+            group[8..10].copy_from_slice(&90u16.to_le_bytes());
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::RayIteration(seed, image, ray, parameter) = o.kind {
+            let mut group = *include_bytes!("../../../../assets/ray_iteration_group.bin");
+            for (offset, id) in [
+                (48, parameter),
+                (52, seed),
+                (56, image),
+                (60, image),
+                (64, ray),
+            ] {
+                group[offset..offset + 4].copy_from_slice(&(id as u32).to_le_bytes());
+            }
+            group[92..96].copy_from_slice(
+                &self
+                    .iteration_depth_value(parameter)
+                    .unwrap_or(0)
+                    .to_le_bytes(),
+            );
+            group[80..82].copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::SegmentIteration(seed, image, segment, depth)
+        | Kind::CircleIteration(seed, image, segment, depth) = o.kind
+        {
+            let (mut group, shift) = match depth {
+                IterationDepth::Fixed(_) => (
+                    include_bytes!("../../../../assets/segment_iteration_group.bin").to_vec(),
+                    0,
+                ),
+                IterationDepth::Value(id) => {
+                    let mut group = include_bytes!(
+                        "../../../../assets/segment_value_depth_iteration_group.bin"
+                    )
+                    .to_vec();
+                    group[48..52].copy_from_slice(&(id as u32).to_le_bytes());
+                    (group, 4)
+                }
+            };
+            for (offset, id) in [(48, seed), (52, image), (56, image), (60, segment)] {
+                group[offset + shift..offset + shift + 4]
+                    .copy_from_slice(&(id as u32).to_le_bytes());
+            }
+            group[88 + shift..92 + shift].copy_from_slice(
+                &self
+                    .numeric_iteration_depth(depth)
+                    .unwrap_or(0)
+                    .to_le_bytes(),
+            );
+            group[76 + shift..78 + shift]
+                .copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::PointIteration(seed, image, depth) = o.kind {
+            let (mut group, shift) = match depth {
+                IterationDepth::Fixed(_) => (
+                    include_bytes!("../../../../assets/point_iteration_group.bin").to_vec(),
+                    0,
+                ),
+                IterationDepth::Value(id) => {
+                    let mut group =
+                        include_bytes!("../../../../assets/point_value_depth_iteration_group.bin")
+                            .to_vec();
+                    group[48..52].copy_from_slice(&(id as u32).to_le_bytes());
+                    (group, 4)
+                }
+            };
+            for (offset, id) in [(48, seed), (52, image), (56, image)] {
+                group[offset + shift..offset + shift + 4]
+                    .copy_from_slice(&(id as u32).to_le_bytes());
+            }
+            group[84 + shift..88 + shift].copy_from_slice(
+                &self
+                    .numeric_iteration_depth(depth)
+                    .unwrap_or(0)
+                    .to_le_bytes(),
+            );
+            group[72 + shift..74 + shift]
+                .copy_from_slice(&u16::from(o.iteration_final_only).to_le_bytes());
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::IterationBinding(image, iteration) = o.kind {
+            let mut group = self.iteration_binding_template(image, iteration).to_vec();
+            group[48..52].copy_from_slice(&(image as u32).to_le_bytes());
+            group[52..56].copy_from_slice(&(iteration as u32).to_le_bytes());
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::CroppedImage { source, polygon } = o.kind {
+            let Kind::Image { png, .. } = &self.objects[source - 1].kind else {
+                return Err("Cropped picture source is not a picture".into());
+            };
+            let dimensions = ImageFile::png_size(png)?;
+            let mut group = ImageFile::cropped_picture_group(
+                u32::try_from(source).map_err(|_| "Picture reference is too large")?,
+                u32::try_from(polygon).map_err(|_| "Polygon reference is too large")?,
+                dimensions,
+            )?;
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::Image { png, placement } = &o.kind {
+            let resource_id = u16::try_from(picture_resources.len())
+                .map_err(|_| "Too many picture resources")?;
+            let (mut group, resource) = match placement {
+                ImagePlacement::Independent(transform) => {
+                    let picture = ImageFile::independent_from_png(png, *transform)?;
+                    (
+                        picture.picture_group().to_vec(),
+                        picture.resource_record().to_vec(),
+                    )
+                }
+                ImagePlacement::Point { anchor, relative } => ImageFile::point_from_png(
+                    png,
+                    u32::try_from(*anchor).map_err(|_| "Picture reference is too large")?,
+                    *relative,
+                    resource_id,
+                )?,
+                ImagePlacement::Parallelogram {
+                    top_left,
+                    bottom_right,
+                    bottom_left,
+                } => ImageFile::parallelogram_from_png(
+                    png,
+                    u32::try_from(*top_left).map_err(|_| "Picture reference is too large")?,
+                    u32::try_from(*bottom_right).map_err(|_| "Picture reference is too large")?,
+                    u32::try_from(*bottom_left).map_err(|_| "Picture reference is too large")?,
+                )?,
+                _ => return Err("Adding this attached picture is not supported".into()),
+            };
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            picture_resources.push(resource);
+            return Ok(());
+        }
+        if let Kind::PlainText { text, rect } = &o.kind {
+            let mut group = if let Some(template) = &o.rich_text_override {
+                template.encode_group(text, *rect)?
+            } else {
+                text_object::encode_plain_text_group(text, *rect)?
+            };
+            group = Self::caption_group_with_label(&group, o.label.as_ref())?;
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        let append_with_visibility = |added: &mut Vec<u8>, bytes: &[u8]| {
+            let start = added.len();
+            added.extend_from_slice(bytes);
+            added[start + 10] = (added[start + 10] & !1) | u8::from(!o.visible);
+        };
+        match &o.kind {
+            Kind::Parameter(group) => {
+                append_with_visibility(added, group.as_bytes());
+                return Ok(());
+            }
+            Kind::Calculation(group) => {
+                append_with_visibility(added, group.as_bytes());
+                return Ok(());
+            }
+            Kind::LengthPairCalculation(first, second, group) => {
+                let remapped = group.remap_sources(*first as u32, *second as u32)?;
+                append_with_visibility(added, remapped.as_bytes());
+                return Ok(());
+            }
+            Kind::MeasuredCalculation(source, group) => {
+                let remapped = group.remap_source(
+                    u32::try_from(*source).map_err(|_| "Invalid measurement ID")?,
+                )?;
+                append_with_visibility(added, remapped.as_bytes());
+                return Ok(());
+            }
+            Kind::ParameterCalculation(source, group) => {
+                let ids = calculation_source_ids(*source, group)
+                    .into_iter()
+                    .map(|id| id as u32)
+                    .collect::<Vec<_>>();
+                let remapped = group.remap_sources(&ids)?;
+                append_with_visibility(added, remapped.as_bytes());
+                return Ok(());
+            }
+            Kind::ValueTable(_, group)
+            | Kind::ValueTablePair(_, _, group)
+            | Kind::DataTable(_, group) => {
+                append_with_visibility(added, group.as_bytes());
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Kind::HideShowButton {
+            targets,
+            action,
+            options,
+            caption_flags,
+            label,
+            anchor,
+        } = &o.kind
+        {
+            let ids = targets.iter().map(|&t| t as u32).collect::<Vec<_>>();
+            let mut group =
+                HideShowButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
+            group.set_action(*action);
+            group.set_options(*options);
+            group.set_caption_flags(*caption_flags)?;
+            group.set_hidden(!o.visible);
+            group.set_presentation_suppressed(o.presentation_suppressed);
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Kind::AnimationButton {
+            targets,
+            label,
+            anchor,
+            settings,
+        } = &o.kind
+        {
+            let ids = targets.iter().map(|&t| t as u32).collect::<Vec<_>>();
+            let mut group =
+                AnimationButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
+            group.set_hidden(!o.visible);
+            group.set_settings_list(settings)?;
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Kind::SoundButton {
+            functions,
+            label,
+            anchor,
+        } = &o.kind
+        {
+            let ids = functions.iter().map(|&f| f as u32).collect::<Vec<_>>();
+            let mut group =
+                SoundButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
+            group.set_hidden(!o.visible);
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Kind::MovementButton {
+            pairs,
+            speed,
+            follow,
+            label,
+            anchor,
+        } = &o.kind
+        {
+            let mut group = MovementButtonGroup::from_original_template_pairs(
+                &pairs
+                    .iter()
+                    .map(|&(source, destination)| (source as u32, destination as u32))
+                    .collect::<Vec<_>>(),
+                label,
+                *anchor,
+            )?;
+            group.set_speed(*speed);
+            group.set_follows_destination(*follow);
+            group.set_hidden(!o.visible);
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Kind::ScrollButton {
+            target,
+            placement,
+            label,
+            anchor,
+        } = &o.kind
+        {
+            let mut group =
+                ScrollButtonGroup::from_original_template(*target as u32, label, *anchor)?;
+            group.set_placement(*placement);
+            group.set_hidden(!o.visible);
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Kind::PresentationButton {
+            targets,
+            mode,
+            options,
+            label,
+            anchor,
+        } = &o.kind
+        {
+            let ids = targets.iter().map(|&t| t as u32).collect::<Vec<_>>();
+            let mut group =
+                PresentationButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
+            group.set_options(*mode, *options);
+            group.set_hidden(!o.visible);
+            group.set_presentation_suppressed(o.presentation_suppressed);
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Kind::LinkUrlButton { url, label, anchor } = &o.kind {
+            let mut group = LinkUrlButtonGroup::from_original_template(url, label, *anchor)?;
+            let index = self.objects[..o.id - 1]
+                .iter()
+                .filter(|object| !object.deleted)
+                .count();
+            group.set_page_object_index(index)?;
+            group.set_hidden(!o.visible);
+            added.extend_from_slice(&group.encode());
+            return Ok(());
+        }
+        if let Some(group) = self.graph_template_group(o)? {
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        let finish_function_group =
+            |added: &mut Vec<u8>, mut group: Vec<u8>, apply_name: bool| -> Result<(), String> {
+                if let Some(anchor) = o.function_anchor {
+                    function_records::set_group_expression_anchor(&mut group, anchor)?;
+                }
+                if apply_name && let Some(name) = &o.function_name {
+                    function_records::set_group_definition_name(&mut group, name)?;
+                }
+                if !o.visible {
+                    group[10] |= 1;
+                }
+                added.extend_from_slice(&group);
+                Ok(())
+            };
+        match &o.kind {
+            Kind::DataFunction {
+                source,
+                frame,
+                smoothing,
+            } => {
+                return finish_function_group(
+                    added,
+                    super::data_function::data_function_group(*source, *frame, *smoothing)?,
+                    true,
+                );
+            }
+            Kind::FunctionDefinition(expression) => {
+                return finish_function_group(
+                    added,
+                    function_records::encode_definition_group(expression)?,
+                    true,
+                );
+            }
+            Kind::ReferencedFunction(sources, expression) => {
+                let mut group =
+                    function_records::encode_referenced_definition_group(sources, expression)?;
+                // Native's template uses a later style in its own drawing namespace.
+                // Newly authored formulas use this drawing's existing default style.
+                let font = sketchpad_format::records_from(&group, 0)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|r| r.kind == 0x07d8 && r.data.len() == 2)
+                    .ok_or("Missing function text style")?;
+                group[font.data.start..font.data.end].copy_from_slice(&0_u16.to_le_bytes());
+                return finish_function_group(added, group, true);
+            }
+            Kind::DerivativeFunction(sources, expression) => {
+                return finish_function_group(
+                    added,
+                    function_records::encode_derivative_group(sources, expression)?,
+                    false,
+                );
+            }
+            _ => {}
+        }
+        if let Kind::FunctionPlot(definition, frame, min, max, samples, mode) = o.kind {
+            let expression = self
+                .function_expression(definition)
+                .ok_or("Invalid function definition")?;
+            let mut group = function_records::encode_plot_group_with_range(
+                expression,
+                definition,
+                frame,
+                function_records::PlotSettings {
+                    min,
+                    max,
+                    samples,
+                    presentation: o.plot_presentation.unwrap_or_default(),
+                },
+                mode,
+            )?;
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::ParametricPlot(x, y, frame, min, max, samples, mode) = o.kind {
+            let mut group = function_records::encode_parametric_plot_group(
+                x,
+                y,
+                frame,
+                function_records::PlotSettings {
+                    min,
+                    max,
+                    samples,
+                    presentation: o.plot_presentation.unwrap_or_default(),
+                },
+                mode == PlotPointsMode::Polar,
+            )?;
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        if let Kind::NumericCoordinatePoint(x, y, frame, mode) = o.kind {
+            // Native PlotXY has only its point header and three references.
+            let mut point_header = [
+                if mode == PlotPointsMode::Polar { 70 } else { 69 },
+                0, 0, 0, 0, 0, 1, 0, 56, 0, 33, 2, 255, 0, 0, 0, 255, 255, 81, 92, 193, 189, 240,
+                255, 0, 0, 0, 0,
+            ];
+            if !o.visible {
+                point_header[2] |= 1;
+            }
+            return append_framed_group(
+                added,
+                &point_header,
+                &local_refs(&[x, y, frame]),
+                &[],
+                o.label.as_ref(),
+                LabelPlacement::AfterRefs,
+            );
+        }
+        if let Kind::PlottedPoint(frame, mode, stored) = o.kind {
+            let mut group =
+                plot_points_records::encode_frame_point_group(frame as u32, mode, stored)?;
+            if !o.visible {
+                group[10] |= 1;
+            }
+            if let Some(label) = &o.label {
+                let end = group.len() - 8;
+                group.splice(
+                    end..end,
+                    crate::text_records::encode_point_label_records(label),
+                );
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        let finish_axis_point =
+            |added: &mut Vec<u8>, mut group: Vec<u8>, label_offset: usize| -> Result<(), String> {
+                group[12] = u8::from(o.tracing);
+                if let Some(style) = o.visual_style {
+                    crate::style_records::set_visual_style(&mut group[8..36], style)?;
+                }
+                if o.presentation_suppressed {
+                    group[10] |= 2;
+                }
+                if !o.visible {
+                    group[10] |= 1;
+                }
+                if let Some(label) = &o.label {
+                    let labels = crate::text_records::encode_point_label_records(label);
+                    group.splice(label_offset..label_offset, labels);
+                }
+                added.extend_from_slice(&group);
+                Ok(())
+            };
+        if let Kind::PathValuePoint(source, axis) = o.kind {
+            return finish_axis_point(
+                added,
+                plot_axis_records::encode_group([source as u32, axis as u32])?,
+                56,
+            );
+        }
+        if let Kind::PathLiteralPoint(axis, value) = o.kind {
+            return finish_axis_point(
+                added,
+                plot_axis_records::encode_literal_group(axis as u32, value)?,
+                72,
+            );
+        }
+        if let Kind::SampledMapped(ref definition) = o.kind {
+            let mut h = header(102);
+            if !o.visible {
+                h[2] |= 1;
+            }
+            let refs = local_refs(&definition.native_references());
+            return append_framed_group(
+                added,
+                &h,
+                &refs,
+                &[(0x0902, definition.range_payload())],
+                o.label.as_ref(),
+                LabelPlacement::AfterExtra,
+            );
+        }
+        if let Kind::SampledImage(ref definition) = o.kind {
+            if !definition.supported(&self.objects, o.page, o.id) {
+                return Err("Invalid sampled picture source roles".into());
+            }
+            let mut h = header(96);
+            h[2] = u8::from(!o.visible) | (u8::from(o.presentation_suppressed) << 1);
+            h[4] = u8::from(o.tracing);
+            let refs = definition
+                .native_references()
+                .into_iter()
+                .map(|id| {
+                    u32::try_from(id)
+                        .map(LocalRef::new)
+                        .map_err(|_| "Sampled picture reference is too large".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut constraint = [0u8; 8];
+            constraint[..4].copy_from_slice(&96u32.to_le_bytes());
+            constraint[4..].copy_from_slice(&definition.resolution().to_le_bytes());
+            return append_framed_group(
+                added,
+                &h,
+                &refs,
+                &[(0x07d3, &constraint), (0x0902, definition.range_payload())],
+                None,
+                LabelPlacement::None,
+            );
+        }
+        if let Kind::ParameterLocus(ref refs, min, max, samples) = o.kind {
+            let target = *refs.first().ok_or("Parameter locus has no target")?;
+            let subtype = super::kind::parameter_locus_subtype(&self.objects, target)
+                .ok_or("Unsupported parameter locus target")?;
+            let mut h = [
+                97, 0, 0, 0, 0, 0, 6, 0, subtype as u8, 0, 34, 1, 128, 0, 0, 0, 255, 255, 81, 92,
+                193, 189, 240, 255, 0, 0, 0, 0,
+            ];
+            if !o.visible {
+                h[2] |= 1;
+            }
+            let mut range = min.to_le_bytes().to_vec();
+            range.extend_from_slice(&max.to_le_bytes());
+            range.extend_from_slice(&samples.to_le_bytes());
+            range.extend_from_slice(&[
+                4, 0, 3, 0, 0, 0, 0, 0, 36, 98, 92, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+            ]);
+            let driver = *refs.get(1).ok_or("Parameter locus has no driver")?;
+            let profile = super::kind::parameter_locus_driver_profile(&self.objects, driver)
+                .ok_or("Parameter locus has no supported numeric driver")?;
+            range[32..36].copy_from_slice(&profile.tag().to_le_bytes());
+            return append_framed_group(
+                added,
+                &h,
+                &local_refs(refs),
+                &[(0x0902, &range)],
+                None,
+                LabelPlacement::None,
+            );
+        }
+        if let Kind::Locus(ref refs, samples) = o.kind {
+            let mut h = [
+                35, 0, 0, 0, 0, 0, 6, 0, 42, 0, 0x22, 1, 0x80, 0, 0, 0, 0xff, 0xff, 0x39, 0x20,
+                0xc1, 0xbd, 0xf0, 0xff, 0, 0, 0, 0,
+            ];
+            let target = *refs.first().ok_or("Locus has no traced object")?;
+            let target_kind = &self
+                .objects
+                .get(target.saturating_sub(1))
+                .ok_or("Missing locus target")?
+                .kind;
+            let straight_target = is_locus_straight_kind(target_kind);
+            let curved_target = target_kind.is_circle()
+                || is_arc_kind(target_kind)
+                || super::kind::is_locus_curve_collection(&self.objects, target);
+            let polygon_target = is_locus_polygon_kind(target_kind);
+            if polygon_target {
+                h[8] = 43;
+                h[10] = 0x21;
+                h[12..16].copy_from_slice(&[0xff, 0xb2, 0x66, 0]);
+                h[17] = 0x7f;
+                let flavor = target_kind
+                    .transform_definition()
+                    .filter(|definition| definition.element() == ElementType::Polygon)
+                    .map(|definition| definition.wire_flavor());
+                match flavor {
+                    Some(NativeTransformFlavor::FixedPolar) => {
+                        h[18..20].copy_from_slice(&[0xf0, 0x3f]);
+                    }
+                    Some(NativeTransformFlavor::FixedCartesian) => {
+                        h[18..20].copy_from_slice(&[0, 0x40]);
+                    }
+                    _ => {}
+                }
+                let rank = if matches!(
+                    flavor,
+                    Some(
+                        NativeTransformFlavor::Vector
+                            | NativeTransformFlavor::FixedPolar
+                            | NativeTransformFlavor::FixedCartesian
+                    )
+                ) {
+                    2u32
+                } else {
+                    1u32
+                };
+                h[20..24].copy_from_slice(&rank.to_le_bytes());
+            } else if straight_target || curved_target {
+                h[8] = 43;
+                h[12..16].copy_from_slice(if curved_target {
+                    &[0x66, 0xb2, 0x66, 0]
+                } else {
+                    &[0x66, 0x66, 0xb2, 0]
+                });
+            }
+            if !o.visible {
+                h[2] = 1;
+            }
+            let path = *refs.get(1).ok_or("Locus has no path")?;
+            let driver = *refs.get(2).ok_or("Locus has no moving point")?;
+            let (_, closure) =
+                super::locus::locus_driver_range_info_for_path(&self.objects, driver, path)
+                    .ok_or("Unsupported locus moving point")?;
+            let [minimum, maximum] = self
+                .locus_sampling_interval(o.id)
+                .ok_or("Invalid locus interval")?;
+            let mut range = Vec::with_capacity(40);
+            range.extend_from_slice(&minimum.to_le_bytes());
+            range.extend_from_slice(&maximum.to_le_bytes());
+            range.extend_from_slice(&samples.to_le_bytes());
+            range.extend_from_slice(&[
+                4,
+                0,
+                closure as u8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                u8::from(!(straight_target || curved_target || polygon_target)),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            return append_framed_group(
+                added,
+                &h,
+                &local_refs(refs),
+                &[(0x0902, &range)],
+                None,
+                LabelPlacement::None,
+            );
+        }
+        if let Kind::SlopeMeasurement(line, frame) = o.kind {
+            let group = graph::slope_measurement_group(line, frame)?;
+            return finish_measurement_group(
+                added,
+                group,
+                64,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::CoordinateMeasurement {
+            kind,
+            first,
+            second,
+            frame,
+        } = o.kind
+        {
+            let mut refs = vec![u32::try_from(first).map_err(|_| "Too many objects")?];
+            if let Some(second) = second {
+                refs.push(u32::try_from(second).map_err(|_| "Too many objects")?);
+            }
+            refs.push(u32::try_from(frame).map_err(|_| "Too many objects")?);
+            let mut group = coordinate_measure_records::encode_group(kind, &refs)?;
+            if kind == CoordinateMeasureKind::Coordinates {
+                let name = self
+                    .coordinate_point_name(first)
+                    .ok_or("Missing coordinate point")?;
+                coordinate_measure_records::set_coordinates_name(&mut group, &name)?;
+            }
+            let format_offset = if second.is_some() { 68 } else { 64 };
+            return finish_measurement_group(
+                added,
+                group,
+                format_offset,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::ValueEquation {
+            kind,
+            first,
+            second,
+        } = o.kind
+        {
+            let references = [
+                u32::try_from(first).map_err(|_| "Too many objects")?,
+                u32::try_from(second).map_err(|_| "Too many objects")?,
+            ];
+            let mut group = if kind == ValueEquationKind::PointValue
+                && self
+                    .objects
+                    .get(second.saturating_sub(1))
+                    .is_some_and(|object| {
+                        matches!(
+                            straight_kind_mode(&object.kind),
+                            Some(LineMode::Ray | LineMode::Line)
+                        )
+                    }) {
+                value_equation_records::encode_straight_point_value_group(references)?
+            } else if kind == ValueEquationKind::PointValue
+                && matches!(
+                    self.objects
+                        .get(second.saturating_sub(1))
+                        .map(|object| &object.kind),
+                    Some(Kind::CenterArc(..))
+                )
+            {
+                value_equation_records::encode_circle_arc_point_value_group(references)?
+            } else if kind == ValueEquationKind::PointValue
+                && matches!(
+                    self.objects
+                        .get(second.saturating_sub(1))
+                        .map(|object| &object.kind),
+                    Some(
+                        Kind::ThreePointArc(_, _, _)
+                            | Kind::ArcOnCircle(_, _, _)
+                            | Kind::CenterArc(_, _, _)
+                    )
+                )
+            {
+                let Some(crate::value_equation_records::EquationValue::PointValue(parameter)) =
+                    self.value_equation_value(o.id)
+                else {
+                    return Err("Value of Point requires a defined arc parameter".into());
+                };
+                value_equation_records::encode_arc_point_value_group(
+                    references,
+                    matches!(self.objects[second - 1].kind, Kind::ThreePointArc(_, _, _)),
+                    parameter,
+                )?
+            } else {
+                value_equation_records::encode_group(kind, references)?
+            };
+            if kind == ValueEquationKind::PointValue {
+                Self::place_measurement(&mut group, 64, measurement_row)?;
+            }
+            if !o.visible {
+                group[10] |= 1;
+            }
+            added.extend_from_slice(&Self::caption_group_with_label(&group, o.label.as_ref())?);
+            return Ok(());
+        }
+        if let Some(template) = single_host_measurement_template(&o.kind) {
+            let host = match o.kind {
+                Kind::SegmentLength(id)
+                | Kind::PolygonPerimeter(id)
+                | Kind::CircleCircumference(id)
+                | Kind::CircleRadius(id)
+                | Kind::CircleArea(id)
+                | Kind::PolygonArea(id)
+                | Kind::ArcAngle(id)
+                | Kind::ArcLength(id) => id,
+                _ => unreachable!(),
+            };
+            let (group, format_offset) = if matches!(o.kind, Kind::ArcLength(_)) {
+                Self::arc_length_measurement_group(&[host as u32])?
+            } else {
+                let mut group = template.to_vec();
+                group[48..52].copy_from_slice(&(host as u32).to_le_bytes());
+                (group, 60)
+            };
+            return finish_measurement_group(
+                added,
+                group,
+                format_offset,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::PointDistance(a, b) | Kind::PointLineDistance(a, b) = o.kind {
+            let mut group = if matches!(o.kind, Kind::PointLineDistance(_, _)) {
+                include_bytes!("../../../../assets/point_line_distance_measurement_group.bin")
+                    .to_vec()
+            } else {
+                include_bytes!("../../../../assets/distance_measurement_group.bin").to_vec()
+            };
+            group[48..52].copy_from_slice(&(a as u32).to_le_bytes());
+            group[52..56].copy_from_slice(&(b as u32).to_le_bytes());
+            return finish_measurement_group(
+                added,
+                group,
+                64,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::SegmentRatio(a, b) | Kind::PointRatio(a, b, _) = o.kind {
+            let references = match o.kind {
+                Kind::SegmentRatio(_, _) => vec![a as u32, b as u32],
+                Kind::PointRatio(_, _, c) => vec![a as u32, b as u32, c as u32],
+                _ => unreachable!(),
+            };
+            let (group, format_offset) = Self::ratio_measurement_group(&references)?;
+            return finish_measurement_group(
+                added,
+                group,
+                format_offset,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::CircleArcLength(arc, start, end) = o.kind {
+            let (group, format_offset) =
+                Self::arc_length_measurement_group(&[arc as u32, start as u32, end as u32])?;
+            return finish_measurement_group(
+                added,
+                group,
+                format_offset,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::PolarAngleValue(a, b, c)
+        | Kind::VertexAngleValue(a, b, c)
+        | Kind::SignedAngleValue(a, b, c)
+        | Kind::AngleMarker(a, b, c, _) = o.kind
+        {
+            let code = match o.kind {
+                Kind::SignedAngleValue(..) => 114,
+                Kind::PolarAngleValue(..) => 115,
+                Kind::VertexAngleValue(..) => 116,
+                _ => 113,
+            };
+            let mut h = styled_object_header(code, o, false)?;
+            h[4] = 0;
+            let presentation = o.angle_marker_style.unwrap();
+            h[16..18].copy_from_slice(&presentation.opacity.to_le_bytes());
+            let mut marker = [1, 0, 1, 0, 0, 0, 0, 0, 254, 254, 254, 0];
+            if let Kind::AngleMarker(_, _, _, style) = o.kind {
+                marker[..2].copy_from_slice(&style.to_le_bytes());
+            }
+            marker[2..4].copy_from_slice(&u16::from(presentation.arrow).to_le_bytes());
+            return append_framed_group(
+                added,
+                &h,
+                &local_refs(&[a, b, c]),
+                &[(0x090e, &marker)],
+                o.label.as_ref(),
+                LabelPlacement::AfterExtra,
+            );
+        }
+        let segment_marker = match o.kind {
+            Kind::SegmentMarker {
+                host,
+                parameter,
+                count,
+            } => Some((host, parameter, u32::from(count), 1_u32)),
+            Kind::SegmentArrow {
+                host,
+                parameter,
+                forward,
+            } => Some((host, parameter, 0x0001_0001, u32::from(forward))),
+            _ => None,
+        };
+        if let Some((host, parameter, marker_kind, marker_tail)) = segment_marker {
+            if !parameter.is_finite()
+                || !(0.0..=1.0).contains(&parameter)
+                || !matches!(marker_kind, 1..=3 | 0x0001_0001)
+                || !self
+                    .objects
+                    .get(host.saturating_sub(1))
+                    .is_some_and(|parent| {
+                        !parent.deleted
+                            && parent.page == o.page
+                            && super::kind::is_segment_kind(&parent.kind)
+                    })
+            {
+                return Err("Invalid segment marker".into());
+            }
+            let mut h = styled_object_header(121, o, false)?;
+            h[4] = 0;
+            let mut marker = [0u8; 16];
+            marker[..8].copy_from_slice(&parameter.to_le_bytes());
+            marker[8..12].copy_from_slice(&marker_kind.to_le_bytes());
+            marker[12..16].copy_from_slice(&marker_tail.to_le_bytes());
+            return append_framed_group(
+                added,
+                &h,
+                &[LocalRef::new(host as u32)],
+                &[(0x090f, &marker)],
+                None,
+                LabelPlacement::None,
+            );
+        }
+        if let Kind::NumericAlias {
+            source,
+            unit: crate::table_records::NumericUnit::Degrees,
+        } = o.kind
+        {
+            let mut group =
+                include_bytes!("../../../../assets/angle_measurement_group.bin").to_vec();
+            group[8..10].copy_from_slice(&120_u16.to_le_bytes());
+            group[36..40].copy_from_slice(&8_u32.to_le_bytes());
+            group[44..48].copy_from_slice(&1_u32.to_le_bytes());
+            group[48..52].copy_from_slice(&(source as u32).to_le_bytes());
+            group.drain(52..60);
+            return finish_measurement_group(
+                added,
+                group,
+                60,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if let Kind::AngleMeasurement(a, b, c) = o.kind {
+            let mut group = include_bytes!("../../../../assets/angle_measurement_group.bin").to_vec();
+            group[48..52].copy_from_slice(&(a as u32).to_le_bytes());
+            group[52..56].copy_from_slice(&(b as u32).to_le_bytes());
+            group[56..60].copy_from_slice(&(c as u32).to_le_bytes());
+            return finish_measurement_group(
+                added,
+                group,
+                68,
+                measurement_row,
+                o.visible,
+                o.label.as_ref(),
+            );
+        }
+        if matches!(o.kind, Kind::TransformedCroppedImage(..)) {
+            return Err("Adding a transformed cropped picture is not supported".into());
+        }
+        if let Some(definition) = o.kind.transform_definition() {
+            use super::transform_wire::{PolygonWire, TransformWirePresentation};
+            let polygon = if definition.element() == ElementType::Polygon {
+                Some(PolygonWire {
+                    vertex_count: polygon_vertex_count_for_encoding(
+                        &self.objects,
+                        definition.source(),
+                    )
+                    .ok_or("Interior transform requires a supported polygon source")?,
+                    interior_order: o.interior_order.ok_or("Missing polygon drawing order")?,
+                    vector_locus_target: definition.wire_flavor() == NativeTransformFlavor::Vector
+                        && self.objects.iter().any(|candidate| {
+                            !candidate.deleted
+                                && matches!(&candidate.kind,
+                                Kind::Locus(refs, _) if refs.first() == Some(&o.id))
+                        }),
+                })
+            } else {
+                None
+            };
+            let mut group = super::transform_wire::encode_group(
+                &definition,
+                TransformWirePresentation {
+                    visible: o.visible,
+                    label: o.label.as_ref(),
+                    polygon,
+                    region_order: if matches!(
+                        definition.element(),
+                        ElementType::Sector | ElementType::CircularSegment | ElementType::Disk
+                    ) {
+                        Some(o.interior_order.ok_or("Missing region drawing order")?)
+                    } else {
+                        None
+                    },
+                    visual_style: o.visual_style,
+                },
+            )?;
+            if o.presentation_suppressed {
+                group[10] |= 2;
+            }
+            added.extend_from_slice(&group);
+            return Ok(());
+        }
+        let (code, refs): (u16, Vec<usize>) = match o.kind {
+            Kind::IterationPointAlias(binding) => (88, vec![binding]),
+            Kind::Free(_) => (0, vec![]),
+            Kind::PointOnSegment(host, _)
+            | Kind::PointOnRay(host, _)
+            | Kind::PointOnLine(host, _)
+            | Kind::PointOnCircle(host, _, _)
+            | Kind::PointOnArc(host, _)
+            | Kind::PointOnSector(host, _)
+            | Kind::PointOnCircularSegment(host, _)
+            | Kind::PointOnCurve(host, _)
+            | Kind::PointOnPolygon(host, _, _) => (15, vec![host]),
+            Kind::Midpoint(_, _) => (
+                1,
+                vec![
+                    o.midpoint_host
+                        .ok_or("Midpoint requires an existing segment")?,
+                ],
+            ),
+            Kind::SegmentMidpoint(host) => (1, vec![host]),
+            Kind::Segment(a, b) => (2, vec![a, b]),
+            Kind::Circle(a, b) => (3, vec![a, b]),
+            Kind::CircleBySegment(a, b) => (4, vec![a, b]),
+            Kind::Polygon(ref vertices) => (8, vertices.clone()),
+            Kind::Perpendicular(a, b) => (5, vec![a, b]),
+            Kind::Parallel(a, b) => (6, vec![a, b]),
+            Kind::Bisector(a, b, c) => (7, vec![a, b, c]),
+            Kind::Intersection(a, b) => (9, vec![a, b]),
+            Kind::CurveIntersection(a, b, _) => (98, vec![a, b]),
+            Kind::BoundaryIntersection(a, b) => (93, vec![a, b]),
+            Kind::LineCircleIntersection(a, b, variant) => {
+                (if variant == 0 { 12 } else { 11 }, vec![a, b])
+            }
+            Kind::CircleCircleIntersection(a, b, variant) => {
+                (if variant == 0 { 14 } else { 13 }, vec![a, b])
+            }
+            Kind::Line(a, b) => (63, vec![a, b]),
+            Kind::Ray(a, b) => (64, vec![a, b]),
+            Kind::ThreePointArc(a, b, c) => (81, vec![a, b, c]),
+            Kind::ArcOnCircle(a, b, c) => (79, vec![a, b, c]),
+            Kind::CenterArc(a, b, c) => (80, vec![a, b, c]),
+            Kind::SectorBoundary(arc) => (82, vec![arc]),
+            Kind::CircularSegmentBoundary(arc) => (83, vec![arc]),
+            Kind::CircleInterior(circle) => (10, vec![circle]),
+            _ => return Err("Unsupported new object".into()),
+        };
+        let mut h = header(code);
+        if let Kind::Polygon(ref vertices) = o.kind {
+            h[8..10].copy_from_slice(
+                &polygon_subtype(vertices.len())
+                    .ok_or("Polygon has too many vertices")?
+                    .to_le_bytes(),
+            );
+        }
+        if !o.visible {
+            h[2] = 1;
+        }
+        if o.presentation_suppressed {
+            h[2] |= 2;
+        }
+        if o.kind.is_filled_region() {
+            h[20..24].copy_from_slice(
+                &o.interior_order
+                    .ok_or("Missing polygon drawing order")?
+                    .to_le_bytes(),
+            );
+        }
+        let label_placement = if matches!(
+            o.kind,
+            Kind::CurveIntersection(..)
+                | Kind::PointOnSegment(..)
+                | Kind::PointOnRay(..)
+                | Kind::PointOnLine(..)
+                | Kind::PointOnCircle(..)
+                | Kind::PointOnArc(..)
+                | Kind::PointOnSector(..)
+                | Kind::PointOnCircularSegment(..)
+                | Kind::PointOnCurve(..)
+                | Kind::PointOnPolygon(..)
+        ) {
+            LabelPlacement::AfterExtra
+        } else if matches!(
+            o.kind,
+            Kind::IterationPointAlias(..)
+                | Kind::Midpoint(..)
+                | Kind::SegmentMidpoint(..)
+                | Kind::Intersection(..)
+                | Kind::BoundaryIntersection(..)
+                | Kind::LineCircleIntersection(..)
+                | Kind::CircleCircleIntersection(..)
+        ) || is_straight_kind(&o.kind)
+            || o.kind.is_circle()
+            || is_arc_kind(&o.kind)
+        {
+            LabelPlacement::AfterRefs
+        } else {
+            LabelPlacement::BeforeRefs
+        };
+        if let Kind::Free(p) = o.kind {
+            let mut pair = [0u8; 16];
+            pair[..8].copy_from_slice(&p.x.to_le_bytes());
+            pair[8..].copy_from_slice(&p.y.to_le_bytes());
+            return append_framed_group(
+                added,
+                &h,
+                &[],
+                &[(0x0899, &pair)],
+                o.label.as_ref(),
+                label_placement,
+            );
+        }
+        let extra_payload: Option<Vec<u8>> = match o.kind {
+            Kind::CurveIntersection(_, _, branch) => {
+                let mut payload = Vec::with_capacity(8);
+                payload.extend_from_slice(&98u32.to_le_bytes());
+                payload.extend_from_slice(&branch.to_le_bytes());
+                Some(payload)
+            }
+            Kind::PointOnSegment(_, t) => Some(point_param_constraint(14, t)),
+            Kind::PointOnRay(host, t) | Kind::PointOnLine(host, t) => {
+                let code =
+                    super::kind::straight_point_constraint_subtype(&self.objects[host - 1].kind)
+                        .ok_or("Invalid straight-point host")?;
+                Some(point_param_constraint(code, t))
+            }
+            Kind::PointOnCurve(host, t) => {
+                let subtype = super::curve_points::free_constraint_subtype(&self.objects, host)
+                    .ok_or("Invalid curve-point host")?;
+                Some(point_param_constraint(subtype, t))
+            }
+            Kind::PointOnSector(_, t) => Some(point_param_constraint(68, t)),
+            Kind::PointOnCircularSegment(_, t) => Some(point_param_constraint(69, t)),
+            Kind::PointOnArc(_, t) => Some(point_param_constraint(67, t)),
+            Kind::PointOnPolygon(host, edge, t) => {
+                let count = polygon_vertex_count_for_encoding(&self.objects, host)
+                    .ok_or("Missing polygon boundary host")?;
+                let subtype = super::decode::polygon_constraint_subtype(
+                    &self.objects,
+                    &self.original,
+                    host,
+                    count,
+                )
+                .ok_or("Too many polygon vertices")?;
+                let mut payload = Vec::with_capacity(20);
+                payload.extend_from_slice(&15u16.to_le_bytes());
+                payload.extend_from_slice(&subtype.to_le_bytes());
+                payload.extend_from_slice(&t.to_le_bytes());
+                payload.extend_from_slice(&(edge as u32).to_le_bytes());
+                payload.extend_from_slice(&[255, 255, 0, 0]);
+                Some(payload)
+            }
+            Kind::PointOnCircle(_, x, y) => {
+                let mut payload = Vec::with_capacity(20);
+                payload.extend_from_slice(&[15, 0, 28, 0]);
+                payload.extend_from_slice(&x.to_le_bytes());
+                payload.extend_from_slice(&y.to_le_bytes());
+                Some(payload)
+            }
+            _ => None,
+        };
+        let extra_slice: &[(u32, &[u8])] = match extra_payload.as_deref() {
+            Some(payload) => &[(0x07d3, payload)],
+            None => &[],
+        };
+        append_framed_group(
+            added,
+            &h,
+            &local_refs(&refs),
+            extra_slice,
+            o.label.as_ref(),
+            label_placement,
+        )
+    }
+}
+
+fn point_param_constraint(subtype: u8, t: f64) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(12);
+    payload.extend_from_slice(&[15, 0, subtype, 0]);
+    payload.extend_from_slice(&t.to_le_bytes());
+    payload
 }
