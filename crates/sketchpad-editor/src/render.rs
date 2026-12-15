@@ -2084,7 +2084,9 @@ pub fn polygon_triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
         .sum();
     let winding = signed_area.signum();
     if winding != 0.0
-        && (0..n).all(|i| cross(points[(i + n - 1) % n], points[i], points[(i + 1) % n]) * winding >= -1e-5)
+        && (0..n).all(|i| {
+            cross(points[(i + n - 1) % n], points[i], points[(i + 1) % n]) * winding >= -1e-5
+        })
     {
         return (1..n - 1).map(|i| [0, i, i + 1]).collect();
     }

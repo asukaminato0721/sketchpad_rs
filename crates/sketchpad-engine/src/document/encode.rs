@@ -823,14 +823,8 @@ impl Document {
                 LabelPlacement::None,
             );
         }
-        if let Kind::PointParameterIteration(
-            seed,
-            parameter,
-            image,
-            calculation,
-            label,
-            depth,
-        ) = o.kind
+        if let Kind::PointParameterIteration(seed, parameter, image, calculation, label, depth) =
+            o.kind
         {
             let (mut group, shift) = match depth {
                 IterationDepth::Fixed(_) => (
@@ -910,11 +904,8 @@ impl Document {
             ref text,
         } = o.kind
         {
-            let mut group = super::referenced_captions::encode_group(
-                o,
-                &[point as u32, source as u32],
-                text,
-            );
+            let mut group =
+                super::referenced_captions::encode_group(o, &[point as u32, source as u32], text);
             group[8..10].copy_from_slice(&90u16.to_le_bytes());
             added.extend_from_slice(&group);
             return Ok(());
@@ -1037,8 +1028,8 @@ impl Document {
             return Ok(());
         }
         if let Kind::Image { png, placement } = &o.kind {
-            let resource_id = u16::try_from(picture_resources.len())
-                .map_err(|_| "Too many picture resources")?;
+            let resource_id =
+                u16::try_from(picture_resources.len()).map_err(|_| "Too many picture resources")?;
             let (mut group, resource) = match placement {
                 ImagePlacement::Independent(transform) => {
                     let picture = ImageFile::independent_from_png(png, *transform)?;
@@ -1105,9 +1096,8 @@ impl Document {
                 return Ok(());
             }
             Kind::MeasuredCalculation(source, group) => {
-                let remapped = group.remap_source(
-                    u32::try_from(*source).map_err(|_| "Invalid measurement ID")?,
-                )?;
+                let remapped = group
+                    .remap_source(u32::try_from(*source).map_err(|_| "Invalid measurement ID")?)?;
                 append_with_visibility(added, remapped.as_bytes());
                 return Ok(());
             }
@@ -1170,8 +1160,7 @@ impl Document {
         } = &o.kind
         {
             let ids = functions.iter().map(|&f| f as u32).collect::<Vec<_>>();
-            let mut group =
-                SoundButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
+            let mut group = SoundButtonGroup::from_original_template_targets(&ids, label, *anchor)?;
             group.set_hidden(!o.visible);
             added.extend_from_slice(&group.encode());
             return Ok(());
@@ -1343,9 +1332,38 @@ impl Document {
         if let Kind::NumericCoordinatePoint(x, y, frame, mode) = o.kind {
             // Native PlotXY has only its point header and three references.
             let mut point_header = [
-                if mode == PlotPointsMode::Polar { 70 } else { 69 },
-                0, 0, 0, 0, 0, 1, 0, 56, 0, 33, 2, 255, 0, 0, 0, 255, 255, 81, 92, 193, 189, 240,
-                255, 0, 0, 0, 0,
+                if mode == PlotPointsMode::Polar {
+                    70
+                } else {
+                    69
+                },
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                0,
+                56,
+                0,
+                33,
+                2,
+                255,
+                0,
+                0,
+                0,
+                255,
+                255,
+                81,
+                92,
+                193,
+                189,
+                240,
+                255,
+                0,
+                0,
+                0,
+                0,
             ];
             if !o.visible {
                 point_header[2] |= 1;
@@ -1456,8 +1474,34 @@ impl Document {
             let subtype = super::kind::parameter_locus_subtype(&self.objects, target)
                 .ok_or("Unsupported parameter locus target")?;
             let mut h = [
-                97, 0, 0, 0, 0, 0, 6, 0, subtype as u8, 0, 34, 1, 128, 0, 0, 0, 255, 255, 81, 92,
-                193, 189, 240, 255, 0, 0, 0, 0,
+                97,
+                0,
+                0,
+                0,
+                0,
+                0,
+                6,
+                0,
+                subtype as u8,
+                0,
+                34,
+                1,
+                128,
+                0,
+                0,
+                0,
+                255,
+                255,
+                81,
+                92,
+                193,
+                189,
+                240,
+                255,
+                0,
+                0,
+                0,
+                0,
             ];
             if !o.visible {
                 h[2] |= 1;
@@ -1854,7 +1898,8 @@ impl Document {
             );
         }
         if let Kind::AngleMeasurement(a, b, c) = o.kind {
-            let mut group = include_bytes!("../../../../assets/angle_measurement_group.bin").to_vec();
+            let mut group =
+                include_bytes!("../../../../assets/angle_measurement_group.bin").to_vec();
             group[48..52].copy_from_slice(&(a as u32).to_le_bytes());
             group[52..56].copy_from_slice(&(b as u32).to_le_bytes());
             group[56..60].copy_from_slice(&(c as u32).to_le_bytes());

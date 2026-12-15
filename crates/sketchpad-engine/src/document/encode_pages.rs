@@ -489,8 +489,7 @@ impl Document {
                 .chain(new_objects.iter().copied())
                 .enumerate()
             {
-                let ordinal =
-                    u32::try_from(index + 1).map_err(|_| "Too many objects on page")?;
+                let ordinal = u32::try_from(index + 1).map_err(|_| "Too many objects on page")?;
                 page_ordinals.insert(obj.id, LocalRef::new(ordinal));
             }
             let resolve_ref = |current_id: usize, reference: usize| -> Result<LocalRef, String> {
@@ -498,7 +497,11 @@ impl Document {
                     .objects
                     .get(reference.saturating_sub(1))
                     .ok_or("Missing multi-page construction parent")?;
-                if reference == 0 || reference >= current_id || target.page != page || target.deleted {
+                if reference == 0
+                    || reference >= current_id
+                    || target.page != page
+                    || target.deleted
+                {
                     return Err(
                         "Multi-page construction parent must precede its child on the same page"
                             .into(),
@@ -971,7 +974,11 @@ impl Document {
                                         |round| round.kind.is_circle() || is_arc_kind(&round.kind),
                                     ) =>
                             {
-                                if variant == 0 { 12 } else { 11 }
+                                if variant == 0 {
+                                    12
+                                } else {
+                                    11
+                                }
                             }
                             Kind::CircleCircleIntersection(_, _, variant)
                                 if variant <= 1
@@ -981,7 +988,11 @@ impl Document {
                                         })
                                     }) =>
                             {
-                                if variant == 0 { 14 } else { 13 }
+                                if variant == 0 {
+                                    14
+                                } else {
+                                    13
+                                }
                             }
                             _ => return Err("Intersection needs compatible paths".into()),
                         };
@@ -1083,10 +1094,7 @@ impl Document {
                             &mut groups,
                             &header_bytes,
                             &refs,
-                            &[
-                                (0x07d3, &constraint),
-                                (0x0902, definition.range_payload()),
-                            ],
+                            &[(0x07d3, &constraint), (0x0902, definition.range_payload())],
                             None,
                             LabelPlacement::None,
                         )?;
@@ -1185,9 +1193,7 @@ impl Document {
                                 host_kind.is_circle()
                             }
                             Kind::CircleRadius(_) => {
-                                host_kind.is_circle()
-                                    || host_kind.is_arc()
-                                    || host_kind.is_sector()
+                                host_kind.is_circle() || host_kind.is_arc() || host_kind.is_sector()
                             }
                             Kind::ArcAngle(_) => is_arc_kind(host_kind),
                             Kind::ArcLength(_) => is_arc_kind(host_kind) || host_kind.is_sector(),

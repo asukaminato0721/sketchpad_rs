@@ -31,7 +31,9 @@ fn parse_ids(rest: &str, message: &str) -> Result<Vec<usize>, String> {
 }
 
 fn parse_csv_ids(text: &str, message: &str) -> Result<Vec<usize>, String> {
-    text.split(',').map(|part| parse_val(part, message)).collect()
+    text.split(',')
+        .map(|part| parse_val(part, message))
+        .collect()
 }
 
 fn parse_n_ids<const N: usize>(
@@ -65,7 +67,8 @@ fn parse_on_off(text: &str, expected: &str) -> Result<bool, String> {
 
 fn parse_page_index(text: &str, err: &str) -> Result<usize, String> {
     let page: usize = parse_val(text, err)?;
-    page.checked_sub(1).ok_or_else(|| "page numbers start at 1".into())
+    page.checked_sub(1)
+        .ok_or_else(|| "page numbers start at 1".into())
 }
 
 fn parse_animation_direction(text: &str) -> Result<AnimationDirection, String> {
@@ -677,7 +680,9 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let expression = sketchpad_rs::function_records::SimpleFunction::parse(rest)?;
                     let id = match command {
                         "function" => document.add_function_definition(expression)?,
-                        "plot_function" => document.plot_new_function(expression, DEFAULT_ORIGIN)?,
+                        "plot_function" => {
+                            document.plot_new_function(expression, DEFAULT_ORIGIN)?
+                        }
                         _ => document.plot_new_function_with_angle_unit(
                             expression,
                             DEFAULT_ORIGIN,
@@ -1201,9 +1206,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                 | "iterate_circle_live" => {
                     let parts: Vec<_> = rest.split_whitespace().collect();
                     let [seed, image, host, depth] = parts.as_slice() else {
-                        return Err(
-                            "expected seed ID, first-image ID, target ID, and depth".into(),
-                        );
+                        return Err("expected seed ID, first-image ID, target ID, and depth".into());
                     };
                     let seed = parse_val(seed, "invalid seed ID")?;
                     let image = parse_val(image, "invalid first-image ID")?;
@@ -1234,7 +1237,10 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let depth = if let Some(id) = parts[3].strip_prefix("value:") {
                         IterationDepth::Value(parse_val(id, "invalid depth parameter")?)
                     } else {
-                        IterationDepth::Fixed(parse_val(parts[3], "invalid mapped iteration depth")?)
+                        IterationDepth::Fixed(parse_val(
+                            parts[3],
+                            "invalid mapped iteration depth",
+                        )?)
                     };
                     let id = if let Some(bindings) = parts.get(4) {
                         document.add_mapped_point_iteration_with_bindings(
@@ -1257,9 +1263,7 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let depth = if command == "iterate_polygon_branch_live" {
                         IterationDepth::Value(ids[4])
                     } else {
-                        IterationDepth::Fixed(
-                            u32::try_from(ids[4]).map_err(|_| "invalid depth")?,
-                        )
+                        IterationDepth::Fixed(u32::try_from(ids[4]).map_err(|_| "invalid depth")?)
                     };
                     let id = document.add_branching_polygon_iteration(
                         ids[0],
@@ -1486,7 +1490,9 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let factor = parse_val(factor, "invalid ratio")?;
                     let kind = match kind_at(&document, source) {
                         Some(Kind::Segment(_, _)) => Kind::ScaledSegment(source, center, factor),
-                        Some(kind) if kind.fixed_transform_straight_mode() == Some(LineMode::Ray) => {
+                        Some(kind)
+                            if kind.fixed_transform_straight_mode() == Some(LineMode::Ray) =>
+                        {
                             Kind::ScaledRay(source, center, factor)
                         }
                         Some(kind)
@@ -1543,7 +1549,9 @@ pub(crate) fn replay(path: &str) -> Result<(), String> {
                     let angle = parse_val(angle, "invalid angle")?;
                     let kind = match kind_at(&document, source) {
                         Some(Kind::Segment(_, _)) => Kind::RotatedSegment(source, center, angle),
-                        Some(kind) if kind.fixed_transform_straight_mode() == Some(LineMode::Ray) => {
+                        Some(kind)
+                            if kind.fixed_transform_straight_mode() == Some(LineMode::Ray) =>
+                        {
                             Kind::RotatedRay(source, center, angle)
                         }
                         Some(kind)

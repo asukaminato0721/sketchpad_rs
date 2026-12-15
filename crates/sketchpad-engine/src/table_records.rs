@@ -1949,7 +1949,7 @@ impl ParameterCalculationGroup {
         }
         let words = calculation_words(expression, source_name)?;
         let base = parameter_calculation_template();
-        let rs = records(&base, 0)?;
+        let rs = records(base, 0)?;
         let mut payload = base[rs[2].payload..rs[2].end].to_vec();
         payload.truncate(92);
         payload[36..40].copy_from_slice(&(60 + 2 * words.len() as u32).to_le_bytes());
@@ -2013,7 +2013,7 @@ impl ParameterCalculationGroup {
         }
         let unit = tree.units(units)?;
         let base = parameter_calculation_template();
-        let rs = records(&base, 0)?;
+        let rs = records(base, 0)?;
         let mut bytes = base[..rs[1].start].to_vec();
         let mut refs = (sources.len() as u32).to_le_bytes().to_vec();
         for id in sources {
@@ -2120,7 +2120,7 @@ impl ParameterCalculationGroup {
             return Err("Unsupported parameter calculation header".into());
         }
         let template = parameter_calculation_template();
-        let template_records = records(&template, 0)?;
+        let template_records = records(template, 0)?;
         let expected = &template[template_records[2].payload..template_records[2].end];
         for range in [0..12, 16..22, 24..26, 32..36, 40..44, 46..48] {
             if payload[range.clone()] != expected[range] {
@@ -2854,7 +2854,7 @@ impl CalculationGroup {
             return Err("Unsupported calculation byte length".into());
         }
         let template = calculation_template();
-        let base = records(&template, 0)?;
+        let base = records(template, 0)?;
         let expected = &template[base[1].payload..base[1].end];
         for range in [0..12, 16..22, 24..26, 32..36, 40..44, 46..48] {
             if payload[range.clone()] != expected[range] {
@@ -3086,7 +3086,7 @@ fn canonical_table_values(
         return Err("Invalid table source or row count".into());
     }
     let base = table_template();
-    let rs = records(&base, 0)?;
+    let rs = records(base, 0)?;
     let mut layout = base[rs[2].payload..rs[2].payload + 51].to_vec();
     layout[12..14].copy_from_slice(&anchor.0.to_le_bytes());
     layout[14..16].copy_from_slice(&anchor.1.to_le_bytes());
@@ -3179,7 +3179,7 @@ fn canonical_pair_table(
         return Err("Invalid pair table sources".into());
     }
     let base = two_column_table_template();
-    let rs = records(&base, 0)?;
+    let rs = records(base, 0)?;
     let mut layout = base[rs[2].payload..rs[2].payload + 72].to_vec();
     layout[12..14].copy_from_slice(&anchor.0.to_le_bytes());
     layout[14..16].copy_from_slice(&anchor.1.to_le_bytes());
@@ -3387,7 +3387,7 @@ fn canonical_named_table(
         return Err("Invalid named table source or value".into());
     }
     let base = table_template();
-    let rs = records(&base, 0)?;
+    let rs = records(base, 0)?;
     let mut layout = base[rs[2].payload..rs[2].payload + 28].to_vec();
     layout[12..14].copy_from_slice(&anchor.0.to_le_bytes());
     layout[14..16].copy_from_slice(&anchor.1.to_le_bytes());
@@ -4878,7 +4878,7 @@ mod tests {
     #[test]
     fn original_table_roundtrips_and_anchor_moves() {
         let original = table_template();
-        let mut table = TableGroup::parse(&original).unwrap();
+        let mut table = TableGroup::parse(original).unwrap();
         assert_eq!(table.source_id(), 1);
         assert_eq!(table.anchor(), (10, 38));
         table.set_anchor((100, 116));

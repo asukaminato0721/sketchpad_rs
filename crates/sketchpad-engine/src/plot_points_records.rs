@@ -146,8 +146,7 @@ pub fn decode_group(group: &[u8]) -> Result<PlotPoint, String> {
     if u32_at(group, rs[2].data.start) != code {
         return Err("Invalid Plot Points payload tag".into());
     }
-    if header >> 16 > 4 || group[rs[0].data.start + 6..rs[0].data.start + 10] != [1, 0, 56, 0]
-    {
+    if header >> 16 > 4 || group[rs[0].data.start + 6..rs[0].data.start + 10] != [1, 0, 56, 0] {
         return Err("Unsupported Plot Points header".into());
     }
     let reference_data = &group[rs[1].data.clone()];
@@ -208,14 +207,10 @@ pub fn encode_group(
     let template = mode.template();
     let mut group = template[last_group(template)?].to_vec();
     let rs = records(&group, 0)?;
-    group[rs[1].data.start..rs[1].data.start + 4]
-        .copy_from_slice(&references[0].to_le_bytes());
-    group[rs[1].data.start + 4..rs[1].data.start + 8]
-        .copy_from_slice(&references[1].to_le_bytes());
-    group[rs[2].data.start + 4..rs[2].data.start + 12]
-        .copy_from_slice(&stored[0].to_le_bytes());
-    group[rs[2].data.start + 12..rs[2].data.start + 20]
-        .copy_from_slice(&stored[1].to_le_bytes());
+    group[rs[1].data.start..rs[1].data.start + 4].copy_from_slice(&references[0].to_le_bytes());
+    group[rs[1].data.start + 4..rs[1].data.start + 8].copy_from_slice(&references[1].to_le_bytes());
+    group[rs[2].data.start + 4..rs[2].data.start + 12].copy_from_slice(&stored[0].to_le_bytes());
+    group[rs[2].data.start + 12..rs[2].data.start + 20].copy_from_slice(&stored[1].to_le_bytes());
     decode_group(&group)?;
     Ok(group)
 }
@@ -284,8 +279,7 @@ pub fn append_t1_plot(
         return Err("Expected one active coordinate frame".into());
     }
     let mut output = base.to_vec();
-    output[page[0].data.start + 24..page[0].data.start + 28]
-        .copy_from_slice(&9_u32.to_le_bytes());
+    output[page[0].data.start + 24..page[0].data.start + 28].copy_from_slice(&9_u32.to_le_bytes());
     output[marker.data.clone()].copy_from_slice(&9_u32.to_le_bytes());
     output.splice(
         marker.start..marker.start,

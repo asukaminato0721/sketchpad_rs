@@ -265,8 +265,7 @@ pub fn encode_group(kind: CoordinateMeasureKind, references: &[u32]) -> Result<V
     let group = last_group(template)?;
     let mut output = template[group].to_vec();
     let rs = records(&output, 0)?;
-    output[rs[0].data.start..rs[0].data.start + 2]
-        .copy_from_slice(&kind.code().to_le_bytes());
+    output[rs[0].data.start..rs[0].data.start + 2].copy_from_slice(&kind.code().to_le_bytes());
     let payload = rs[1].data.clone();
     for (i, reference) in references.iter().enumerate() {
         output[payload.start + 4 + i * 4..payload.start + 8 + i * 4]

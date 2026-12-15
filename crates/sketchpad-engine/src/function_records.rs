@@ -902,7 +902,7 @@ pub(crate) fn editable_plot_sample_count_supported(samples: u32) -> bool {
 
 use sketchpad_format::{Record, records, u32_at};
 
-fn payload<'a>(bytes: &'a [u8], record: impl std::borrow::Borrow<Record>) -> &'a [u8] {
+fn payload(bytes: &[u8], record: impl std::borrow::Borrow<Record>) -> &[u8] {
     record.borrow().payload(bytes)
 }
 
@@ -1546,8 +1546,7 @@ pub fn encode_plot_group_with_range(
     decode_plot_range(payload(&bytes, &range))?;
     bytes[range.data.start..range.data.start + 8].copy_from_slice(&min.to_le_bytes());
     bytes[range.data.start + 8..range.data.start + 16].copy_from_slice(&max.to_le_bytes());
-    bytes[range.data.start + 16..range.data.start + 20]
-        .copy_from_slice(&samples.to_le_bytes());
+    bytes[range.data.start + 16..range.data.start + 20].copy_from_slice(&samples.to_le_bytes());
     bytes[range.data.start + 20..range.data.start + 24]
         .copy_from_slice(&mode.native_word().to_le_bytes());
     set_plot_presentation(

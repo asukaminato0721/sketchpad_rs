@@ -412,7 +412,6 @@ pub fn imported_image_catalog(bytes: &[u8]) -> Result<Vec<ReadOnlyImage>, String
     Ok(images)
 }
 
-
 fn put_record(out: &mut Vec<u8>, kind: u32, payload: &[u8]) -> Result<(), String> {
     let payload_len = u32::try_from(payload.len()).map_err(|_| "GSP record is too large")?;
     out.extend_from_slice(&payload_len.to_le_bytes());
@@ -438,7 +437,6 @@ fn picture_resource(png: &[u8], dimensions: (u32, u32)) -> Result<Vec<u8>, Strin
     put_record(&mut resource, RESOURCE, &payload)?;
     Ok(resource)
 }
-
 
 fn png_dimensions(png: &[u8]) -> Result<(u32, u32), String> {
     if png.len() > 64 * 1024 * 1024 || png.get(..8) != Some(PNG_SIGNATURE) {
@@ -765,8 +763,8 @@ impl ImageFile {
     pub fn transform(&self) -> [f64; 6] {
         std::array::from_fn(|i| {
             f64::from_le_bytes(
-                self.bytes[self.transform.data.start + 8 * i
-                    ..self.transform.data.start + 8 * (i + 1)]
+                self.bytes
+                    [self.transform.data.start + 8 * i..self.transform.data.start + 8 * (i + 1)]
                     .try_into()
                     .unwrap(),
             )
