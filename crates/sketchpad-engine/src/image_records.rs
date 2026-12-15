@@ -651,7 +651,7 @@ impl ImageFile {
 
     pub fn independent_from_png(png: &[u8], transform: [f64; 6]) -> Result<Self, String> {
         let mut picture = Self::parse(include_bytes!(
-            "../../../tests/fixtures/image_port_tiny.gsp"
+            "../../../assets/native_templates/image_port_tiny.gsp"
         ))?;
         picture.replace_png(png)?;
         picture.set_transform(transform)?;
@@ -750,7 +750,7 @@ impl ImageFile {
         polygon: u32,
         dimensions: (u32, u32),
     ) -> Result<Vec<u8>, String> {
-        let template = include_bytes!("../../../tests/fixtures/image_original_cropped.gsp");
+        let template = include_bytes!("../../../assets/native_templates/image_original_cropped.gsp");
         let records = records(template)?;
         let group = records
             .windows(4)

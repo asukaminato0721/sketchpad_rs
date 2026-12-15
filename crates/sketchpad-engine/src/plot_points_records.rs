@@ -5,8 +5,8 @@ use crate::table_records::{ParameterGroup, TableGroup};
 use std::ops::Range;
 
 const CARTESIAN: &[u8] =
-    include_bytes!("../../../tests/fixtures/plot_points_table_single_original.gsp");
-const POLAR: &[u8] = include_bytes!("../../../tests/fixtures/plot_points_table_polar_original.gsp");
+    include_bytes!("../../../assets/native_templates/plot_points_table_single_original.gsp");
+const POLAR: &[u8] = include_bytes!("../../../assets/native_templates/plot_points_table_polar_original.gsp");
 
 /// One degree in radians as stored by Sketchpad 5's polar point dialog.
 pub const DEGREES_TO_RADIANS: f64 = 0.017453292519943334;

@@ -4,15 +4,15 @@
 mod calculation_tape;
 pub(crate) use calculation_tape::CalculationTape;
 const TEMPLATE_DOCUMENT: &[u8] =
-    include_bytes!("../../../tests/fixtures/table_parameter_tabulated.gsp");
+    include_bytes!("../../../assets/native_templates/table_parameter_tabulated.gsp");
 const DEFAULT_PARAMETER: &[u8] =
-    include_bytes!("../../../tests/fixtures/table_parameter_default.gsp");
+    include_bytes!("../../../assets/native_templates/table_parameter_default.gsp");
 const TWO_PARAMETERS: &[u8] =
-    include_bytes!("../../../tests/fixtures/table_two_parameters_original.gsp");
+    include_bytes!("../../../assets/native_templates/table_two_parameters_original.gsp");
 const NAMED_PARAMETER: &[u8] =
-    include_bytes!("../../../tests/fixtures/table_parameter_speed_original.gsp");
+    include_bytes!("../../../assets/native_templates/table_parameter_speed_original.gsp");
 const TWO_COLUMN_TABLE: &[u8] =
-    include_bytes!("../../../tests/fixtures/table_two_columns_original.gsp");
+    include_bytes!("../../../assets/native_templates/table_two_columns_original.gsp");
 #[cfg(test)]
 const TWO_ROW_PAIR_TABLE: &[u8] =
     include_bytes!("../../../tests/fixtures/table_two_columns_two_rows_original.gsp");

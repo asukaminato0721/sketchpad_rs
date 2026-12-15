@@ -948,9 +948,9 @@ pub fn decode_expression_with_sources(
         || !(data.len() - 92).is_multiple_of(2)
         || (data.len() - 92) / 2 > MAX_EXPRESSION_WORDS
         || data[..12]
-            != include_bytes!("../../../tests/fixtures/function_plot_identity.gsp")[0x96c..0x978]
+            != include_bytes!("../../../assets/native_templates/function_plot_identity.gsp")[0x96c..0x978]
         || data[16..18]
-            != include_bytes!("../../../tests/fixtures/function_plot_identity.gsp")[0x97c..0x97e]
+            != include_bytes!("../../../assets/native_templates/function_plot_identity.gsp")[0x97c..0x97e]
         || &data[18..22] != b"<0>\0"
         || u32_at(data, 32) != 0x0907
         || u32_at(data, 36) as usize != data.len() - 32
@@ -1223,13 +1223,13 @@ pub fn decode_minimal_plot(bytes: &[u8]) -> Result<FunctionPlot, String> {
 fn original_template(expression: &SimpleFunction) -> &'static [u8] {
     match expression {
         SimpleFunction::Identity => {
-            include_bytes!("../../../tests/fixtures/function_plot_identity.gsp")
+            include_bytes!("../../../assets/native_templates/function_plot_identity.gsp")
         }
         SimpleFunction::Square => {
-            include_bytes!("../../../tests/fixtures/function_plot_square.gsp")
+            include_bytes!("../../../assets/native_templates/function_plot_square.gsp")
         }
         SimpleFunction::Arithmetic { .. } => {
-            include_bytes!("../../../tests/fixtures/function_plot_identity.gsp")
+            include_bytes!("../../../assets/native_templates/function_plot_identity.gsp")
         }
     }
 }
@@ -1323,9 +1323,9 @@ pub fn encode_parametric_plot_group(
         return Err("Invalid parametric plot".into());
     }
     let source = if polar {
-        include_bytes!("../../../tests/fixtures/parametric_polar_original.gsp").as_slice()
+        include_bytes!("../../../assets/native_templates/parametric_polar_original.gsp").as_slice()
     } else {
-        include_bytes!("../../../tests/fixtures/parametric_rectangular_original.gsp").as_slice()
+        include_bytes!("../../../assets/native_templates/parametric_rectangular_original.gsp").as_slice()
     };
     let rs = records(source)?;
     let groups = group_ranges(source, &rs)?;
@@ -1403,7 +1403,7 @@ pub fn encode_referenced_definition_group(
     }
     expression.source_kinds(sources.len())?;
     let template =
-        include_bytes!("../../../tests/fixtures/function_reference_controls_native_created.gsp");
+        include_bytes!("../../../assets/native_templates/function_reference_controls_native_created.gsp");
     let rs = records(template)?;
     let groups = group_ranges(template, &rs)?;
     let (first, last, code) = *groups
@@ -1468,7 +1468,7 @@ pub fn encode_derivative_group(
         }
         references.extend_from_slice(&source.to_le_bytes());
     }
-    let source = include_bytes!("../../../tests/fixtures/function_derivative_square_original.gsp");
+    let source = include_bytes!("../../../assets/native_templates/function_derivative_square_original.gsp");
     let rs = records(source)?;
     let groups = group_ranges(source, &rs)?;
     let (first, last, code) = *groups.last().ok_or("Missing derivative template")?;
@@ -1617,7 +1617,7 @@ pub fn encode_plot_groups(
 /// six-object coordinate-system document. The shared document writer can use
 /// `encode_plot_groups` when function objects are integrated later.
 pub fn encode_minimal_plot_document(expression: SimpleFunction) -> Result<Vec<u8>, String> {
-    let mut bytes = include_bytes!("../../../tests/fixtures/function_base_frame.gsp").to_vec();
+    let mut bytes = include_bytes!("../../../assets/native_templates/function_base_frame.gsp").to_vec();
     let records = records(&bytes)?;
     let page = records
         .iter()

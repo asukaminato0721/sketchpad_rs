@@ -243,22 +243,22 @@ pub fn decode_group(group: &[u8]) -> Result<CoordinateMeasurement, String> {
 fn source(kind: CoordinateMeasureKind) -> &'static [u8] {
     match kind {
         CoordinateMeasureKind::Coordinates => {
-            include_bytes!("../../../tests/fixtures/coordinate_measure_menu257.gsp")
+            include_bytes!("../../../assets/native_templates/coordinate_measure_menu257.gsp")
         }
         CoordinateMeasureKind::Abscissa => {
-            include_bytes!("../../../tests/fixtures/coordinate_measure_menu274.gsp")
+            include_bytes!("../../../assets/native_templates/coordinate_measure_menu274.gsp")
         }
         CoordinateMeasureKind::Ordinate => {
-            include_bytes!("../../../tests/fixtures/coordinate_measure_menu291.gsp")
+            include_bytes!("../../../assets/native_templates/coordinate_measure_menu291.gsp")
         }
         CoordinateMeasureKind::GraphCoordinateX => {
-            include_bytes!("../../../tests/fixtures/coordinate_measure_menu274.gsp")
+            include_bytes!("../../../assets/native_templates/coordinate_measure_menu274.gsp")
         }
         CoordinateMeasureKind::GraphCoordinateY => {
-            include_bytes!("../../../tests/fixtures/coordinate_measure_menu291.gsp")
+            include_bytes!("../../../assets/native_templates/coordinate_measure_menu291.gsp")
         }
         CoordinateMeasureKind::CoordinateDistance => {
-            include_bytes!("../../../tests/fixtures/coordinate_measure_menu308.gsp")
+            include_bytes!("../../../assets/native_templates/coordinate_measure_menu308.gsp")
         }
     }
 }
@@ -332,7 +332,7 @@ pub fn encode_on_original_base(
     kind: CoordinateMeasureKind,
     references: &[u32],
 ) -> Result<Vec<u8>, String> {
-    let mut bytes = include_bytes!("../../../tests/fixtures/coordinate_measure_base.gsp").to_vec();
+    let mut bytes = include_bytes!("../../../assets/native_templates/coordinate_measure_base.gsp").to_vec();
     if !bytes.starts_with(b"GSP4") {
         return Err("Invalid base document".into());
     }

@@ -270,13 +270,13 @@ pub fn decode_group(group: &[u8]) -> Result<ValueEquationGroup, String> {
 fn template(kind: ValueEquationKind) -> &'static [u8] {
     match kind {
         ValueEquationKind::PointValue => {
-            include_bytes!("../../../tests/fixtures/value_equation_point_value_original.gsp")
+            include_bytes!("../../../assets/native_templates/value_equation_point_value_original.gsp")
         }
         ValueEquationKind::LineEquation => {
-            include_bytes!("../../../tests/fixtures/value_equation_line_original.gsp")
+            include_bytes!("../../../assets/native_templates/value_equation_line_original.gsp")
         }
         ValueEquationKind::CircleEquation => {
-            include_bytes!("../../../tests/fixtures/value_equation_circle_original.gsp")
+            include_bytes!("../../../assets/native_templates/value_equation_circle_original.gsp")
         }
     }
 }
@@ -320,7 +320,7 @@ fn encode_group_from_template(source: &[u8], references: [u32; 2]) -> Result<Vec
 /// Their live value may therefore become undefined without changing this layout.
 pub fn encode_circle_arc_point_value_group(references: [u32; 2]) -> Result<Vec<u8>, String> {
     let group = encode_group_from_template(
-        include_bytes!("../../../tests/fixtures/point_on_circle_arc_value_native.gsp"),
+        include_bytes!("../../../assets/native_templates/point_on_circle_arc_value_native.gsp"),
         references,
     )?;
     decode_group(&group)?;
@@ -336,9 +336,9 @@ pub fn encode_arc_point_value_group(
         return Err("Invalid point-on-arc parameter".into());
     }
     let source: &[u8] = if through_three_points {
-        include_bytes!("../../../tests/fixtures/point_on_arc_value_native.gsp")
+        include_bytes!("../../../assets/native_templates/point_on_arc_value_native.gsp")
     } else {
-        include_bytes!("../../../tests/fixtures/point_on_circle_arc_value_native.gsp")
+        include_bytes!("../../../assets/native_templates/point_on_circle_arc_value_native.gsp")
     };
     let mut group = encode_group_from_template(source, references)?;
     if through_three_points {
