@@ -16,6 +16,7 @@ mod files;
 pub(crate) mod fonts;
 mod function_dialogs;
 mod i18n;
+mod ink;
 mod inspector;
 mod inspector_description;
 mod mcp;
@@ -83,6 +84,8 @@ enum Tool {
     Polygon(PolygonToolMode),
     Text,
     Marker,
+    InkPen,
+    InkEraser,
     Info,
     Custom(custom_tools::ToolSource),
 }
@@ -307,6 +310,7 @@ struct Editor {
     marked_ratio: Option<[usize; 3]>,
     marked_ratio_value: Option<usize>,
     trace_marks: Vec<TraceSample>,
+    ink: ink::InkLayer,
     animations: Vec<AnimationTrack>,
     movements: Vec<MovementTrack>,
     presentations: Vec<PresentationTrack>,
@@ -445,6 +449,7 @@ impl Editor {
             marked_ratio: None,
             marked_ratio_value: None,
             trace_marks: Vec::new(),
+            ink: ink::InkLayer::default(),
             animations: Vec::new(),
             movements: Vec::new(),
             presentations: Vec::new(),

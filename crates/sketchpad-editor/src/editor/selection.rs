@@ -191,7 +191,13 @@ impl Editor {
         if self.doc.partial_view
             && !matches!(
                 self.tool,
-                Tool::Select | Tool::RotateArrow | Tool::DilateArrow | Tool::Info | Tool::Custom(_)
+                Tool::Select
+                    | Tool::RotateArrow
+                    | Tool::DilateArrow
+                    | Tool::InkPen
+                    | Tool::InkEraser
+                    | Tool::Info
+                    | Tool::Custom(_)
             )
             && !(self.doc.page_count > 1
                 && matches!(
@@ -389,6 +395,21 @@ impl Editor {
                     self.polygon_vertices.push(id);
                 }
                 self.select_only(id);
+            }
+            Tool::InkPen => {
+                let world = v.world(p);
+                self.ink.begin_stroke(self.doc.active_page, world);
+                self.ink.finish_stroke();
+            }
+            Tool::InkEraser => {
+                let world = v.world(p);
+                let tol = 12.0 / f64::from(v.scale.max(0.05));
+                self.ink.begin_erase();
+                let removed = self.ink.erase_at(self.doc.active_page, world, tol);
+                self.ink.finish_erase();
+                if removed > 0 {
+                    self.status = format!("Erased {removed} ink stroke(s)");
+                }
             }
             Tool::Marker => {
                 if let Some(hit) = self.hit(v, p) {

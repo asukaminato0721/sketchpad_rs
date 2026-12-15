@@ -25,6 +25,18 @@ impl Editor {
                         self.scale = (self.scale * (dy * 0.001).exp()).clamp(0.05, 20.);
                     }
                 }
+                if response.drag_started() && matches!(self.tool, Tool::InkPen | Tool::InkEraser) {
+                    if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                        let world = vp.world(p);
+                        if self.tool == Tool::InkPen {
+                            self.ink.begin_stroke(self.doc.active_page, world);
+                        } else {
+                            self.ink.begin_erase();
+                            let tol = 12.0 / f64::from(vp.scale.max(0.05));
+                            self.ink.erase_at(self.doc.active_page, world, tol);
+                        }
+                    }
+                }
                 if response.drag_started()
                     && matches!(
                         self.tool,
@@ -138,6 +150,21 @@ impl Editor {
                     self.capture_traces();
                 }
                 if response.dragged()
+                    && matches!(self.tool, Tool::InkPen | Tool::InkEraser)
+                    && let Some(p) = response.interact_pointer_pos()
+                {
+                    let world = vp.world(p);
+                    if self.tool == Tool::InkPen {
+                        if !self.ink.is_drawing() {
+                            self.ink.begin_stroke(self.doc.active_page, world);
+                        }
+                        self.ink.extend_stroke(world);
+                    } else {
+                        let tol = 12.0 / f64::from(vp.scale.max(0.05));
+                        self.ink.erase_at(self.doc.active_page, world, tol);
+                    }
+                }
+                if response.dragged()
                     && let (Some(id), Some(p)) = (self.dragging, response.interact_pointer_pos())
                 {
                     if self.doc.objects()[id - 1].measurement_anchor.is_some() {
@@ -211,6 +238,14 @@ impl Editor {
                     self.capture_traces();
                 }
                 if response.drag_stopped() {
+                    if self.tool == Tool::InkPen && self.ink.finish_stroke() {
+                        self.status = format!(
+                            "Ink strokes on page: {}",
+                            self.ink.page_stroke_count(self.doc.active_page)
+                        );
+                    } else if self.tool == Tool::InkEraser {
+                        self.ink.finish_erase();
+                    }
                     self.dragging = None;
                     self.arrow_drag_anchor = None;
                 }
@@ -758,7 +793,18 @@ impl Editor {
                             .galley(rect.min + egui::vec2(0.7, 0.), galley, color);
                     }
                 }
+                self.ink.paint(ui.painter(), &vp, self.doc.active_page);
                 if let Some(hover) = response.hover_pos() {
+                    if self.tool == Tool::InkEraser {
+                        ui.painter().circle_stroke(
+                            hover,
+                            12.,
+                            egui::Stroke::new(
+                                1.5,
+                                egui::Color32::from_rgba_unmultiplied(195, 65, 65, 200),
+                            ),
+                        );
+                    }
                     let preview_stroke = egui::Stroke::new(
                         1.5,
                         egui::Color32::from_rgba_unmultiplied(30, 110, 210, 180),

@@ -2070,6 +2070,16 @@ fn svg_page_with_layout(
     svg.push_str("</g>\n</svg>\n");
     Ok(svg)
 }
+
+pub fn append_svg_overlay(mut svg: String, overlay: &str) -> String {
+    if overlay.is_empty() {
+        return svg;
+    }
+    if let Some(pos) = svg.rfind("</g>\n</svg>") {
+        svg.insert_str(pos, overlay);
+    }
+    svg
+}
 pub fn polygon_triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
     let n = points.len();
     if n < 3 {

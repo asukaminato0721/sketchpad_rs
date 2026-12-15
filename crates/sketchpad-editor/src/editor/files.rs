@@ -1,6 +1,8 @@
 use super::i18n::tr;
 use super::{Editor, OutputAction, PageSetup, PaperSize, PendingAction};
-use crate::render::{Viewport, svg_page_on_paper, svg_page_with_button_offset};
+use crate::render::{
+    Viewport, append_svg_overlay, svg_page_on_paper, svg_page_with_button_offset,
+};
 use sketchpad_engine::document::Document;
 use std::io::Write;
 use std::path::PathBuf;
@@ -122,13 +124,17 @@ impl Editor {
 
     fn print_svg(&self, viewport: &Viewport) -> Result<String, String> {
         let (print_viewport, width_mm, height_mm) = self.print_viewport(viewport)?;
-        svg_page_on_paper(
+        let svg = svg_page_on_paper(
             &self.doc,
             &print_viewport,
             self.button_offset(&print_viewport),
             width_mm,
             height_mm,
-        )
+        )?;
+        Ok(append_svg_overlay(
+            svg,
+            &self.ink.svg_overlay(&print_viewport, self.doc.active_page),
+        ))
     }
 
     fn refresh_print_preview(&mut self, context: &egui::Context, viewport: &Viewport) {
@@ -408,7 +414,11 @@ impl Editor {
     }
     pub(super) fn output_page(&mut self, viewport: &Viewport, action: OutputAction) {
         let svg = match if matches!(action, OutputAction::Svg) {
-            svg_page_with_button_offset(&self.doc, viewport, self.button_offset(viewport))
+            svg_page_with_button_offset(&self.doc, viewport, self.button_offset(viewport)).map(
+                |svg| {
+                    append_svg_overlay(svg, &self.ink.svg_overlay(viewport, self.doc.active_page))
+                },
+            )
         } else {
             self.print_svg(viewport)
         } {

@@ -84,6 +84,8 @@ impl Editor {
                         ),
                         (Tool::Text, "Text"),
                         (Tool::Marker, "Marker"),
+                        (Tool::InkPen, "Freehand Pen"),
+                        (Tool::InkEraser, "Eraser"),
                         (Tool::Info, "Information"),
                     ] {
                         let (rect, response) =
@@ -204,6 +206,28 @@ impl Editor {
                                     egui::Stroke::new(2., egui::Color32::from_rgb(200, 45, 45)),
                                 );
                             }
+                            Tool::InkPen => {
+                                let nib = center + egui::vec2(-7., 7.);
+                                let shaft = center + egui::vec2(6., -6.);
+                                p.line_segment(
+                                    [nib, shaft],
+                                    egui::Stroke::new(2.4, egui::Color32::from_rgb(210, 40, 40)),
+                                );
+                                p.circle_filled(nib, 1.8, stroke.color);
+                            }
+                            Tool::InkEraser => {
+                                let box_rect = egui::Rect::from_center_size(
+                                    center,
+                                    egui::vec2(14., 9.),
+                                );
+                                p.rect(
+                                    box_rect,
+                                    2.,
+                                    egui::Color32::from_rgb(245, 200, 205),
+                                    stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                             Tool::Info => {
                                 p.text(
                                     center,
@@ -221,6 +245,7 @@ impl Editor {
                             self.polygon_vertices.clear();
                             self.marker_angle_points.clear();
                             self.arrow_drag_anchor = None;
+                            self.ink.cancel_active();
                             self.custom_tool_inputs.clear();
                             if matches!(tool, Tool::Text | Tool::Info) {
                                 self.show_inspector = true;

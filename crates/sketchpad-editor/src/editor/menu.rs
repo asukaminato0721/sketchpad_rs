@@ -843,6 +843,79 @@ impl Editor {
                         self.status = "Erased traces".into();
                         ui.close();
                     }
+                    ui.menu_button(tr("Freehand Pen"), |ui| {
+                        let is_smooth = self.ink.smoothing == super::ink::InkSmoothing::Smooth;
+                        if ui
+                            .selectable_label(!is_smooth, tr("Freehand Effect"))
+                            .clicked()
+                        {
+                            self.ink.smoothing = super::ink::InkSmoothing::Freehand;
+                            ui.close();
+                        }
+                        if ui
+                            .selectable_label(is_smooth, tr("Smooth Curve"))
+                            .clicked()
+                        {
+                            self.ink.smoothing = super::ink::InkSmoothing::Smooth;
+                            ui.close();
+                        }
+                        ui.separator();
+                        for (label, px) in [
+                            ("Hairline", 1.2f32),
+                            ("Thin", 2.5),
+                            ("Medium", 4.5),
+                            ("Thick", 7.5),
+                        ] {
+                            let active = (self.ink.width.px() - px).abs() < 0.1;
+                            if ui.selectable_label(active, tr(label)).clicked() {
+                                self.ink.width = super::ink::InkWidth::new(px);
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        for (label, rgb) in [
+                            ("Red", [210, 35, 35]),
+                            ("Blue", [30, 85, 200]),
+                            ("Green", [25, 145, 65]),
+                            ("Orange", [235, 125, 20]),
+                            ("Black", [25, 25, 25]),
+                        ] {
+                            if ui
+                                .selectable_label(self.ink.color == rgb, tr(label))
+                                .clicked()
+                            {
+                                self.ink.color = rgb;
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(self.ink.can_undo(), egui::Button::new(tr("Undo Ink")))
+                            .clicked()
+                        {
+                            self.ink.undo();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(self.ink.can_redo(), egui::Button::new(tr("Redo Ink")))
+                            .clicked()
+                        {
+                            self.ink.redo();
+                            ui.close();
+                        }
+                        let page_count = self.ink.page_stroke_count(self.doc.active_page);
+                        if ui
+                            .add_enabled(
+                                page_count > 0,
+                                egui::Button::new(tr("Clear Ink Drawings")),
+                            )
+                            .clicked()
+                        {
+                            let removed = self.ink.clear_page(self.doc.active_page);
+                            self.status = format!("Cleared {removed} ink stroke(s)");
+                            ui.close();
+                        }
+                    });
                     ui.separator();
                     if ui.button(tr("Animate Objects")).clicked() {
                         self.animate_selected();

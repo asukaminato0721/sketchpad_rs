@@ -25,6 +25,7 @@ impl Editor {
                 self.polygon_vertices.clear();
                 self.marker_angle_points.clear();
                 self.arrow_drag_anchor = None;
+                self.ink.cancel_active();
                 if matches!(self.tool, super::Tool::Custom(_)) {
                     self.cancel_custom_tool();
                 }

@@ -273,6 +273,8 @@ impl Editor {
             Tool::Polygon(_) => ("polygon", None),
             Tool::Text => ("text", None),
             Tool::Marker => ("marker", None),
+            Tool::InkPen => ("ink_pen", None),
+            Tool::InkEraser => ("ink_eraser", None),
             Tool::Info => ("info", None),
             Tool::Custom(source) => ("custom", Some(format!("{source:?}"))),
         };

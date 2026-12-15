@@ -640,5 +640,12 @@
   "Increase Iterations": "增加迭代",
   "Decrease Iterations": "减少迭代",
   "Auto-Label Selected": "自动标注所选对象",
-  "Reset Next Label": "重置下一个标签"
+  "Reset Next Label": "重置下一个标签",
+  "Freehand Pen": "手绘标注笔",
+  "Eraser": "橡皮擦",
+  "Freehand Effect": "手绘效果",
+  "Smooth Curve": "平滑曲线",
+  "Undo Ink": "撤销绘图",
+  "Redo Ink": "重做绘图",
+  "Clear Ink Drawings": "清除绘图"
 }
